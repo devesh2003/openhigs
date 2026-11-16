@@ -59,8 +59,12 @@ class MotionPlanTest(unittest.TestCase):
     def test_slices_follow_the_scene(self):
         self.assertEqual(motion_slice(25.0, 10.0, 10.125)[0], [10.0, 20.125])
         rng, note = motion_slice(25.0, 20.0, 10.125)
+        self.assertEqual(rng, [20.0, 25.0])  # stays in step; the clip runs past the video
+        self.assertIn("ends 5.1 s before", note)
+        rng, note = motion_slice(25.0, 24.0, 10.125)
         self.assertEqual(rng, [14.875, 25.0])
         self.assertIn("reuses", note)
+        self.assertEqual(motion_slice(25.0, 11.333, 14.375), ([11.333, 25.0], ""))
         self.assertEqual(motion_slice(8.0, 0.0, 10.125)[0], [0.0, 8.0])
 
 

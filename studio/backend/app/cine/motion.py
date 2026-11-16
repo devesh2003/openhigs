@@ -80,6 +80,13 @@ def motion_slice(duration: float, start: float, length: float) -> tuple[list[flo
                                            f"The motion video is {duration:.1f} s, so this clip follows it from the start again.")
     s = max(0.0, start)
     if s + length > duration + 0.05:
+        if duration - s >= MIN_SLICE_S:
+            # stay in step with the scene (and the previous take's tail); the last moments run past the video
+            short = s + length - duration
+            if short > 1.5:
+                note = (f"The motion video ends {short:.1f} s before this clip does; the performers improvise the "
+                        "rest. Make the scene as long as the motion video for one continuous performance.")
+            return [round(s, 3), round(duration, 3)], note
         s = max(0.0, duration - length)
         note = (f"The motion video is only {duration:.1f} s; this clip reuses its last {length:.1f} s. "
                 "Make the scene as long as the motion video for one continuous performance.")

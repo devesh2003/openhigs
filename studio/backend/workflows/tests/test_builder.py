@@ -139,6 +139,13 @@ class DraftRawTests(BuilderTestCase):
         with self.assertRaises(ValueError):
             builder.build_draft(base(start_frame="s.png", images=[{"file": "a.png", "name": "a"}]))
 
+    def test_edit_is_one_shot(self):
+        g, _ = builder.build_draft(base(enhance=True, frames=141, videos=[{"file": "v.mp4", "name": "clip", "role": "edit_source"}],
+                                        images=[{"file": "a.png", "name": "a", "role": "replacement_subject"}]))
+        self.assertEqual(g["3"]["inputs"]["shots"], "1")
+        tray = __import__("json").loads(g["2"]["inputs"]["tray"])
+        self.assertEqual([s["role"] for s in tray], ["replacement_subject", "edit_source"])
+
     def test_fast_quality_with_refs_uses_the_ref2v_turbo(self):
         g, _ = builder.build_draft(base(quality="fast", steps=None, images=[{"file": "a.png", "name": "a"}]))
         self.assertEqual(g["10"]["inputs"]["lora_name"], builder.TURBO_LORA_REF2VA)

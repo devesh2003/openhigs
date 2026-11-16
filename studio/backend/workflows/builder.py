@@ -406,7 +406,9 @@ def _build_draft_ir(p: dict) -> tuple[dict, dict]:
     main["megapixels"] = _ir_megapixels(aspect, width, height)
     main["creativity"] = _creativity(p)
     main["silent"] = _silent(p)
-    main["shots"] = _shots(p, frames)
+    # an edit keeps the clip's own cutting: planned cuts on top of it fight the source (and the swap)
+    edit = any(r["role"] == "edit_source" for r in refs["videos"])
+    main["shots"] = "1" if edit and p.get("shots", "auto") in (None, "", "auto") else _shots(p, frames)
     style = _style(p)
     if style is not None:
         g[_IR_DIRECTOR] = {

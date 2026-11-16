@@ -724,7 +724,8 @@ class CineService:
         if quality == "fast" and not turbo and not ccfg["sampling"].get("steps"):
             warnings.append(f"Fast quality: {steps} steps without the turbo LoRA, which barely applies references "
                             "or anchored frames.")
-        ref_video_s = sum(float((ctx["uploads"].get(r["upload_id"]) or {}).get("duration_s") or 0)
+        ref_video_s = sum((r["trim"][1] - r["trim"][0]) if r.get("trim") else
+                          float((ctx["uploads"].get(r["upload_id"]) or {}).get("duration_s") or 0)
                           for r in refs if r["kind"] == "video")
         warnings += cliplib.validate_clip({"startS": 0, "endS": span_frames / FPS, "renderFrames": render}, ccfg,
                                           ref_video_s=ref_video_s, has_refs=bool(refs),
@@ -749,7 +750,7 @@ class CineService:
             "briefCustom": bool(clip.get("briefCustom")), "warnings": warnings, "findings": compiled["findings"],
             "resolvedConfig": ccfg, "renderSig": sig,
             "estimateS": round(cliplib.estimate_seconds(render, width, height, steps,
-                                                        cliplib.ref_tokens([{**r, "duration_s": (ctx["uploads"].get(r["upload_id"]) or {}).get("duration_s")} for r in refs], width, height),
+                                                        cliplib.ref_tokens([{**r, "duration_s": (r["trim"][1] - r["trim"][0]) if r.get("trim") else (ctx["uploads"].get(r["upload_id"]) or {}).get("duration_s")} for r in refs], width, height),
                                                         self._cost_scale())),
         })
         clip.setdefault("pendingTakes", 0)

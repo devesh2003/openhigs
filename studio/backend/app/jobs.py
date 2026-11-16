@@ -310,9 +310,10 @@ class JobManager:
             job = Job.from_db(row)
             self.jobs[job.id] = job
             if job.status == "running":
-                job.status, job.error, job.stage, job.finished_at = "error", "server restarted", "Error", now
+                # the process died mid-render (no clean shutdown): run it again rather than fail it
+                job.status, job.stage, job.progress, job.started_at = "queued", "Queued", 0.0, None
                 self.db.save_job(job.to_db())
-                log.info("job %s was running at shutdown -> error", job.id)
+                log.info("job %s was running at shutdown -> queued again", job.id)
         for job in sorted(self.jobs.values(), key=lambda j: j.created_at):
             if job.status == "queued":
                 self.queue.append(job.id)
@@ -603,8 +604,9 @@ class JobManager:
     def _finish(self, job: Job, task: asyncio.Task) -> None:
         now = time.time()
         if self._stopping and not job.cancel_requested:
-            self.update(job, status="error", stage="Error", error="server restarted", finished_at=now)
-            log.info("job %s interrupted by shutdown", job.id)
+            # back in line: the next start runs it again from the beginning
+            self.update(job, status="queued", stage="Queued", progress=0.0, started_at=None, error=None)
+            log.info("job %s interrupted by shutdown; it will run again after the restart", job.id)
             return
         if task.cancelled() or job.cancel_requested:
             self.update(job, status="cancelled", stage="Cancelled", finished_at=now)
