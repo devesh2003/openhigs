@@ -6,6 +6,7 @@ import hashlib
 import json
 import logging
 import random
+import re
 import time
 from typing import Any, Callable
 
@@ -55,7 +56,36 @@ class CineService:
         jobs.listeners.append(self.on_job_finished)
 
     async def start(self) -> None:
+        self.repair_take_numbers()
         self.resume_waiting()
+
+    def repair_take_numbers(self) -> None:
+        """Takes numbered before numbers only grew can share one; keep the first and move the rest past
+        the clip's highest number."""
+        by_clip: dict[str, list[Job]] = {}
+        for j in self.jobs.jobs.values():
+            if j.kind == "clip" and (j.extra or {}).get("clip_id"):
+                by_clip.setdefault(j.extra["clip_id"], []).append(j)
+        for cid, takes in by_clip.items():
+            takes.sort(key=lambda j: j.created_at)
+            top = max(int(j.extra.get("take") or 0) for j in takes)
+            seen: set[int] = set()
+            for j in takes:
+                no = int(j.extra.get("take") or 0)
+                if no and no not in seen:
+                    seen.add(no)
+                    continue
+                top += 1
+                seen.add(top)
+                self.jobs.update(j, extra={**j.extra, "take": top})
+                log.info("renumbered take %s of %s: #%s -> #%s", j.id, cid, no, top)
+            try:
+                clip = self.store.clip(cid)
+            except NotFound:
+                continue
+            if int(clip.get("takeCounter") or 0) < top:
+                clip["takeCounter"] = top
+                self.store.save_clip(clip)
 
     async def stop(self) -> None:
         for t in self._stitches.values():
@@ -768,6 +798,10 @@ class CineService:
             start = (src_clip["keepEnd"] - g["frames"]) if g["kind"] == "tail" else src_clip["keepStart"]
             guides.append({**g, "take_id": src_take.id, "src_start": max(0, int(start))})
         label = f"S{scene['idx'] + 1} clip {clip['idx'] + 1}" if clip["kind"] == "scene" else f"{clip['kind']} of {clip['anchor']}"
+        # Take numbers only grow: counting the takes left after a delete would hand out a number again.
+        used = [int((t.extra or {}).get("take") or 0) for t in self.takes_of(clip["id"])]
+        first = max([int(clip.get("takeCounter") or 0), *used]) + 1
+        clip["takeCounter"] = first + n - 1
         for i in range(n):
             seed = random.randint(0, 2 ** 31 - 1)
             job = Job(
@@ -778,7 +812,9 @@ class CineService:
                 extra={"scope": "studio", "priority": 1, "checkpoint": clip["mode"], "clip_id": clip["id"],
                        "scene_id": scene["id"], "project_id": scene["project_id"], "mode": clip["mode"],
                        "brief": clip["brief"], "refs": refs, "guides": guides, "steps": clip["steps"],
-                       "turbo": clip.get("turbo", False), "take": len(self.takes_of(clip["id"])) + 1, "takes": n,
+                       "turbo": clip.get("turbo", False), "take": first + i, "takes": n,
+                       # what this take was rendered for; a later recompile must not change how it is cut
+                       "keep_start": int(clip["keepStart"]), "keep_end": int(clip["keepEnd"]),
                        "render_sig": clip["renderSig"], "guide_take": src_take.id if src_take else None,
                        "label": label, "predictedS": clip.get("estimateS")},
             )
@@ -872,6 +908,25 @@ class CineService:
             raise NotFound(f"Take {tid} not found")
         clip_id = job.extra.get("clip_id")
         return job, self.store.clip(clip_id)
+
+    @staticmethod
+    def _take_keep(clip: dict[str, Any], take: Job) -> tuple[int, int, bool]:
+        """(keep_start, keep_end, opens on an anchored tail) for the take as it was rendered. Takes made
+        before the clip was recompiled keep their own cut; older takes without a recorded cut get one
+        derived from their own length and guides."""
+        x = take.extra or {}
+        tail = any(g.get("kind") == "tail" for g in x.get("guides") or [])
+        frames = int(take.frames or clip["renderFrames"])
+        if x.get("keep_end") is not None:
+            s, e = int(x["keep_start"]), int(x["keep_end"])
+        elif frames == int(clip["renderFrames"]):
+            s, e = int(clip["keepStart"]), int(clip["keepEnd"])
+        else:
+            s = next((int(g["frames"]) for g in x.get("guides") or [] if g.get("kind") == "tail"), 0)
+            e = s + int(clip["keepEnd"]) - int(clip["keepStart"])
+        e = min(e, frames)
+        s = min(s, max(0, e - 1))
+        return s, e, tail
 
     def _chain_depth(self, clip: dict[str, Any]) -> int:
         depth, cur = 0, clip
@@ -1014,19 +1069,20 @@ class CineService:
                 path = config.OUTPUTS_DIR / f"{up.id}.mp4"
             if not path.exists():
                 raise StudioError(f"The video for clip {clip['idx'] + 1} is missing on disk.")
+            keep_start, keep_end, tail = self._take_keep(clip, take)
             if not segments:
                 join = "start"
             elif prev_kind == "prequel":
                 join = "prequel"
-            elif clip.get("guides") and clip["guides"][0]["kind"] == "tail":
+            elif tail:
                 join = "crossfade"
             else:
                 join = "cut"
-            segments.append({"path": path, "keep_start": int(clip["keepStart"]), "keep_end": int(clip["keepEnd"]),
-                             "join": join})
+            segments.append({"path": path, "keep_start": keep_start, "keep_end": keep_end, "join": join})
             prev_kind = clip.get("kind")
-        n = len([f for f in config.OUTPUTS_DIR.glob(f"cine_{sid}_{resolution}_*.mp4")])
-        dst = config.OUTPUTS_DIR / f"cine_{sid}_{resolution}_{n + 1}.mp4"
+        taken = [int(m.group(1)) for f in config.OUTPUTS_DIR.glob(f"cine_{sid}_{resolution}_*.mp4")
+                 if (m := re.search(r"_(\d+)\.mp4$", f.name))]
+        dst = config.OUTPUTS_DIR / f"cine_{sid}_{resolution}_{max(taken, default=0) + 1}.mp4"
         cuts = dict(scene.get("cuts") or {})
         cuts[resolution] = {"status": "running", "resolution": resolution, "url": None, "thumb_url": None,
                             "duration_s": None, "error": None, "made_at": time.time(), "seams": []}

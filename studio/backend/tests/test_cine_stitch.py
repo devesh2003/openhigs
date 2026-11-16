@@ -164,8 +164,12 @@ class StitchMediaTest(unittest.TestCase):
             [{"path": self.b, "keep_start": 5, "keep_end": 29, "join": "start"}], self.out("one.mp4")))
         self.assertEqual((res["frames"], res["seams"]), (24, []))
         self.assertTrue(probe(self.out("one.mp4"))["has_audio"])
+        # a keep range past the file's end (a take rendered before a recompile) is cut at the end
+        res = asyncio.run(stitch_media.stitch(
+            [{"path": self.a, "keep_start": 0, "keep_end": 80, "join": "start"}], self.out("long.mp4")))
+        self.assertEqual(res["frames"], probe(self.a)["frames"])
         for bad in ([],
-                    [{"path": self.a, "keep_start": 0, "keep_end": 80, "join": "start"}],
+                    [{"path": self.a, "keep_start": 90, "keep_end": 99, "join": "start"}],
                     [{"path": self.a, "keep_start": 10, "keep_end": 10, "join": "start"}],
                     [{"path": self.a, "keep_start": 0, "keep_end": 10, "join": "cut"}],
                     [{"path": self.a, "keep_start": 0, "keep_end": 10, "join": "start"},

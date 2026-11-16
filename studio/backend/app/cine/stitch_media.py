@@ -10,6 +10,7 @@ stream of the output and the last ~50 ms of buffered AAC audio is lost.
 from __future__ import annotations
 
 import asyncio
+import logging
 import tempfile
 from pathlib import Path
 from typing import Any
@@ -17,6 +18,8 @@ from typing import Any
 from PIL import Image, ImageChops, ImageStat
 
 from .. import config, media
+
+log = logging.getLogger("studio.cine.stitch")
 
 FPS = config.FPS
 JOINS = ("cut", "crossfade", "prequel")
@@ -95,6 +98,9 @@ async def stitch(segments: list[dict], dst: Path, crossfade_frames: int = 5,
             s, e = int(seg["keep_start"]), int(seg["keep_end"])
         except (KeyError, TypeError, ValueError):
             raise ValueError(f"segment {i} needs integer keep_start / keep_end") from None
+        if s < info["frames"] < e:
+            log.warning("segment %d (%s) keeps [%d, %d) but has %d frames; cutting at its end", i, name, s, e, info["frames"])
+            e = info["frames"]
         if not 0 <= s < e <= info["frames"]:
             raise ValueError(f"segment {i} ({name}) keeps [{s}, {e}) but has {info['frames']} frames")
         segs.append({"path": Path(seg["path"]), "s": s, "e": e, "join": join, "frames": info["frames"],
