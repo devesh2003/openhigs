@@ -34,11 +34,16 @@ class PlanError(ValueError):
     pass
 
 
-def effective_look(look: dict[str, Any], resolved: dict[str, Any]) -> dict[str, Any]:
-    """'auto' fields take the project's earlier resolution when there is one."""
+SCENE_ONLY = ("tempo",)  # how a scene is cut belongs to that scene, never to the next one
+
+
+def effective_look(look: dict[str, Any], resolved: dict[str, Any], own: bool = False) -> dict[str, Any]:
+    """'auto' fields take an earlier resolution when there is one: the project's (look fields only;
+    the tempo one dance scene chose must not make every later scene a single shot) or, with
+    own=True, the scene's own plan."""
     out = dict(look)
     for f in LOOK_FIELDS:
-        if out.get(f) == "auto" and resolved.get(f):
+        if out.get(f) == "auto" and resolved.get(f) and (own or f not in SCENE_ONLY):
             out[f] = resolved[f]
     return out
 
@@ -106,6 +111,7 @@ SYSTEM = """You are a feature-film director and first AD planning one scene for 
 
 Write a shot list for the scene. Rules:
 - The scene description is the brief you must deliver. Every action, beat and instruction in it appears in some shot, in the order the user wrote it ("then", "after", "finally"), at the moment it is asked for: a camera move or framing the user names (a slow push in, a close up at the end, an overhead shot) becomes that shot's framing/movement; wardrobe, props, setting, counts and who does what are kept exactly. Never drop, merge away or reorder something the user asked for, and never swap who does it.
+- Unless the tempo is a single shot, give each distinct beat of the description its own shot (an action, a reaction, an exit), and when the user says how the scene ends (end on a close up, push in on her face as the door closes) that is the last shot, with that framing and movement. One shot holds one or two actions, never a whole sequence.
 - Shots are contiguous: shot 1 starts at 0.0 and each later shot starts where the previous one ends. The last shot ends at the scene duration. Respect the tempo's hold lengths.
 - framing and movement come from the allowed lists only. Vary them shot to shot so the edit has rhythm and every shot shows something new (new side, distance, state or reveal). Never describe camera movement inside `action`; the movement field carries it.
 - action: 2-4 present-tense sentences (about 40-80 words) of concrete visible action, setting, light, texture and motion for that shot. Refer to subjects only as @handle (e.g. "@maya pushes the door open"). Phrase everything positively: describe what is there, never "no X" or "without X".

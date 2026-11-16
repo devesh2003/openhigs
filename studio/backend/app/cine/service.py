@@ -530,7 +530,7 @@ class CineService:
             resolved = dict(project.get("resolvedLook") or {})
             project_look = deep_merge(DEFAULT_LOOK, project.get("look"))
             for f, v in result["resolvedLook"].items():
-                if project_look.get(f) == "auto":
+                if project_look.get(f) == "auto" and f not in shotlib.SCENE_ONLY:
                     resolved[f] = v
             project["resolvedLook"] = resolved
             self.store.save_project(project)
@@ -556,7 +556,7 @@ class CineService:
         project = self.store.project(scene["project_id"])
         subjects = described(self.store.subjects(project["id"]))
         look = shotlib.effective_look(resolve_look(project, scene), project.get("resolvedLook") or {})
-        look = shotlib.effective_look(look, (scene.get("plan") or {}).get("resolvedLook") or {})
+        look = shotlib.effective_look(look, (scene.get("plan") or {}).get("resolvedLook") or {}, own=True)
         uploads = {}
         for s in subjects:
             for uid in list(s.get("assets") or []) + ([s["voice"]] if s.get("voice") else []):
