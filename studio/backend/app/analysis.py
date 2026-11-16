@@ -15,7 +15,7 @@ from typing import Any
 
 import httpx
 
-from . import config, media, settings
+from . import config, gemini, media, settings
 
 log = logging.getLogger("studio.analysis")
 
@@ -144,9 +144,21 @@ class VideoAnalyst:
                              "-an", "-vf", f"fps={PROXY_FPS},{scale}", "-c:v", "libx264", "-preset", "veryfast",
                              "-crf", "26", "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(proxy)],
                             timeout=300)
-            data_url = "data:video/mp4;base64," + base64.b64encode(proxy.read_bytes()).decode()
+            video_b64 = base64.b64encode(proxy.read_bytes()).decode()
+            data_url = "data:video/mp4;base64," + video_b64
         finally:
             proxy.unlink(missing_ok=True)
+
+        model = settings.gemini_model()
+        if model:
+            try:
+                text = await gemini.generate(
+                    model, SYSTEM, [{"inline_data": {"mime_type": "video/mp4", "data": video_b64}},
+                                    {"text": USER.format(seconds=float(up["duration_s"]))}],
+                    effort=settings.gemini_effort("analysis"), max_tokens=24000, temperature=0.2)
+                return text[:MAX_CHARS]
+            except gemini.GeminiError as e:
+                log.warning("Gemini %s could not analyse %s (%s); using the local model", model, up["id"], e)
 
         thinking = settings.thinking("analysis")
         body = {

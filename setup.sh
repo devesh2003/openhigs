@@ -178,6 +178,8 @@ step_comfyui() {
   uv pip install --python "$py" -q -r "$COMFY/requirements.txt"
   for req in "$COMFY"/custom_nodes/*/requirements.txt; do uv pip install --python "$py" -q -r "$req"; done
   uv pip install --python "$py" -q "open-h3-ir==0.4.1"
+  # Gemini support (reasoning_effort, busy retries, local fallback) for the brief writer.
+  "$py" "$H3_ROOT/deploy/patch_h3ir.py" "$("$py" -c 'import h3ir, os; print(os.path.dirname(h3ir.__file__))')/backend.py"
   # Keep the CUDA 13 torch build (needed for comfy-kitchen's fp8/int8 CUDA kernels).
   uv pip install --python "$py" -q $TORCH_PKGS --index-url "$TORCH_INDEX"
 

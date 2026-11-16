@@ -153,6 +153,9 @@ export interface Health {
   comfy: boolean
   llm: boolean
   gpu: boolean
+  llm_model?: string // 'qwen' or the selected Gemini id
+  llm_local?: boolean
+  llm_remote?: boolean
 }
 
 export type WsMessage = { type: 'job'; job: Job } | { type: 'studio'; project_id: string; scene_id?: string }
@@ -425,14 +428,22 @@ const realClient: Client = {
 
 /* ---------------------------------------------------------------- runtime settings */
 export type ThinkingUse = 'generate' | 'planner' | 'analysis'
-export interface Settings {
-  llm: { thinking: Record<ThinkingUse, boolean> }
+export type Effort = 'low' | 'medium' | 'high'
+export interface LlmModelOption {
+  id: string
+  label: string
+  provider: 'qwen' | 'gemini'
+  available: boolean
 }
+export interface Settings {
+  llm: { model: string; effort: Effort; thinking: Record<ThinkingUse, boolean> }
+  options: { models: LlmModelOption[]; efforts: Effort[] }
+}
+export type LlmPatch = { model?: string; effort?: Effort; thinking?: Partial<Record<ThinkingUse, boolean>> }
 
 export const settingsApi = {
   get: () => request<Settings>('/api/settings'),
-  setThinking: (use: ThinkingUse, on: boolean) =>
-    request<Settings>('/api/settings', { method: 'PATCH', body: JSON.stringify({ llm: { thinking: { [use]: on } } }) }),
+  patchLlm: (llm: LlmPatch) => request<Settings>('/api/settings', { method: 'PATCH', body: JSON.stringify({ llm }) }),
 }
 
 let clientPromise: Promise<Client> | null = null

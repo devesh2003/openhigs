@@ -15,7 +15,16 @@ uv pip install --python "$BE/venv/bin/python" -q -r "$BE/requirements.txt"
 echo "$(date +%T) frontend build -> dist.next"
 (cd "$FE" && npm ci --no-audit --no-fund --loglevel=error && npx tsc -b && npx vite build --outDir dist.next --emptyOutDir)
 
-"$H3_ROOT/scripts/safe-restart.sh"
+services=(openhigs-studio)
+cpy="$H3_ROOT/ComfyUI/venv/bin/python"
+if [ -x "$cpy" ]; then
+  # ComfyUI imports the OpenH3-IR backend once, so a newly applied patch needs its restart too.
+  if "$cpy" "$H3_ROOT/deploy/patch_h3ir.py" "$("$cpy" -c 'import h3ir, os; print(os.path.dirname(h3ir.__file__))')/backend.py" | grep -q ': patched$'; then
+    services+=(openhigs-comfyui)
+  fi
+fi
+
+"$H3_ROOT/scripts/safe-restart.sh" "${services[@]}"
 
 echo "$(date +%T) swapping frontend"
 rm -rf "$FE/dist.prev"

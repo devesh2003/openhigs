@@ -51,6 +51,10 @@ LLM_API_KEY = env("LLM_API_KEY")
 LLM_MODEL = env("LLM_MODEL")
 LLM_BASE_URL = env("LLM_BASE_URL", "http://127.0.0.1:8000/v1").rstrip("/")
 LLM_ROOT_URL = LLM_BASE_URL[: -len("/v1")] if LLM_BASE_URL.endswith("/v1") else LLM_BASE_URL
+GEMINI_API_KEY = env("GEMINI_API_KEY")
+GEMINI_BASE_URL = env("GEMINI_BASE_URL", "https://generativelanguage.googleapis.com/v1beta").rstrip("/")
+# Selectable from the LLM status card (settings.llm.model); "qwen" is the local vLLM model above.
+GEMINI_MODELS = (("gemini-3.8-flash", "Gemini 3.8 Flash"), ("gemini-3.5-flash", "Gemini 3.5 Flash"))
 COMFY_URL = env("COMFY_URL", "http://127.0.0.1:8188").rstrip("/")
 STUDIO_PORT = int(env("STUDIO_PORT", "8001"))
 MOCK = env_flag("STUDIO_MOCK")

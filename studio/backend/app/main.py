@@ -19,7 +19,7 @@ from fastapi.staticfiles import StaticFiles
 from PIL import Image
 from pydantic import BaseModel, Field
 
-from . import config, media, settings
+from . import config, gemini, media, settings
 from .comfy import ComfyClient
 from .db import Database
 from . import analysis
@@ -92,9 +92,18 @@ class Health:
             stats, llm, fabric = await asyncio.gather(state.comfy.system_stats(), self._llm(), self._fabric_ok())
             cuda = bool(stats) and any(
                 str(d.get("type", "")).lower() == "cuda" for d in (stats.get("devices") or []))
-            result = {"comfy": stats is not None, "llm": llm, "gpu": fabric and cuda}
+            result = {"comfy": stats is not None, "llm": llm, "gpu": fabric and cuda, "llm_model": "qwen",
+                      "llm_local": llm}
+            gm = settings.gemini_model()
+            if gm and not config.MOCK:
+                # Gemini answers first and the local model backs it up, so either one keeps the LLM up.
+                remote = await gemini.reachable()
+                result.update(llm_model=gm, llm_remote=remote, llm=remote or llm)
             self._cache = (time.monotonic(), result)
             return result
+
+    def invalidate(self) -> None:
+        self._cache = None
 
 
 health = Health()
@@ -172,15 +181,17 @@ async def get_config():
 
 @app.get("/api/settings")
 async def get_settings():
-    return settings.get()
+    return settings.public()
 
 
 @app.patch("/api/settings")
 async def patch_settings(body: dict[str, Any]):
     try:
-        return settings.update(body)
+        settings.update(body)
     except ValueError as e:
         raise HTTPException(400, str(e)) from e
+    health.invalidate()
+    return settings.public()
 
 
 @app.get("/api/health")

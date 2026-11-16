@@ -269,6 +269,8 @@ def _build_draft_ir(p: dict) -> tuple[dict, dict]:
     g = _template("draft_ir.json")
 
     llm_url, llm_model, llm_key = _llm_settings()
+    if p.get("llm"):
+        llm_url, llm_model, llm_key = p["llm"]["url"], p["llm"]["model"], p["llm"].get("key", "")
     setup = g[_IR_SETUP]["inputs"]
     setup["llm_url"], setup["llm_model"] = llm_url, llm_model
     _sync_llm_key(llm_url, llm_key)
