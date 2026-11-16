@@ -44,11 +44,12 @@ def effective_look(look: dict[str, Any], resolved: dict[str, Any]) -> dict[str, 
 
 
 def plan_hash(scene: dict[str, Any], look: dict[str, Any], subjects: list[dict[str, Any]],
-              audio: dict[str, Any], method: str, continuous: bool = False) -> str:
+              audio: dict[str, Any], method: str, continuous: bool = False, confidential: bool = False) -> str:
     payload = {
         "v": PLANNER_VERSION, "method": method, "prompt": scene.get("prompt", ""),
         "duration": round(float(scene["durationS"]), 3), "look": look, "audio": audio,
         **({"continuous": True} if continuous else {}),
+        **({"confidential": True} if confidential else {}),
         "subjects": [(s["handle"], s["kind"], s.get("descriptor"), s.get("details")) for s in subjects],
     }
     return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()[:16]
@@ -362,19 +363,45 @@ async def plan_scene(scene: dict[str, Any], look: dict[str, Any], subjects: list
         raise PlanError("Set a scene duration first.")
     if not (scene.get("prompt") or "").strip():
         raise PlanError("Write a scene prompt first.")
-    used = set(mentions(scene.get("prompt", "")))
-    relevant = [s for s in subjects if s["handle"] in used or s.get("pinned")] or subjects
-    auto_fields = [f for f in LOOK_FIELDS if look.get(f) == "auto"]
+    relevant, auto_fields = relevant_subjects(scene, subjects), auto_look_fields(look)
+    record = None
     if method == "llm":
-        system = f"{SYSTEM}\n\n{CONTINUOUS_RULES}" if continuous else SYSTEM
-        raw = await chat_json(system, _user_prompt(scene, look, relevant, audio, auto_fields, context, continuous),
-                              _schema([s["handle"] for s in relevant], auto_fields), name="shot_plan",
-                              thinking=settings.thinking("planner"), remote=settings.remote("planner"))
+        remote = settings.remote("planner")
+        if remote and settings.confidential():
+            from . import confidential
+            raw, record = await confidential.plan(scene, look, relevant, audio, auto_fields, context, continuous, remote)
+        else:
+            system, user, schema = planner_prompt(scene, look, relevant, audio, auto_fields, context, continuous)
+            raw = await chat_json(system, user, schema, name="shot_plan",
+                                  thinking=settings.thinking("planner"), remote=remote)
     else:
         raw = heuristic_plan(scene, look, relevant, audio, auto_fields, continuous)
     out = normalize(raw, scene, look, relevant, auto_fields, continuous)
+    if record:
+        out["confidential"] = record
+        out["warnings"] = record.get("warnings", []) + out["warnings"]
     if audio.get("music") == "none":
         out["music"] = "N/A"
     out["method"] = method
     out["at"] = time.time()
     return out
+
+
+def relevant_subjects(scene: dict[str, Any], subjects: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    used = set(mentions(scene.get("prompt", "")))
+    return [s for s in subjects if s["handle"] in used or s.get("pinned")] or subjects
+
+
+def auto_look_fields(look: dict[str, Any]) -> list[str]:
+    return [f for f in LOOK_FIELDS if look.get(f) == "auto"]
+
+
+def planner_prompt(scene: dict[str, Any], look: dict[str, Any], subjects: list[dict[str, Any]],
+                   audio: dict[str, Any], auto_fields: list[str], context: str = "",
+                   continuous: bool = False, extra_rules: str = "") -> tuple[str, str, dict[str, Any]]:
+    """(system, user, schema) of the shot-planning call."""
+    system = f"{SYSTEM}\n\n{CONTINUOUS_RULES}" if continuous else SYSTEM
+    if extra_rules:
+        system = f"{system}\n\n{extra_rules}"
+    return (system, _user_prompt(scene, look, subjects, audio, auto_fields, context, continuous),
+            _schema([s["handle"] for s in subjects], auto_fields))

@@ -7,13 +7,16 @@ the local Qwen model when it still fails. Per-model request quirks come from con
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import json
 import logging
+import re
 import time
 from typing import Any
 
 import httpx
 
-from . import config
+from . import config, sensitive, settings
 
 log = logging.getLogger("studio.hosted")
 
@@ -23,6 +26,51 @@ BACKOFF_S = (2.0, 6.0)
 
 class HostedError(RuntimeError):
     pass
+
+
+class HostedRefusal(HostedError):
+    """The model or its provider declined the content (a safety filter, not a fault)."""
+
+
+class HostedBlocked(HostedError):
+    """Confidential mode stopped a request that had not passed the local audit."""
+
+
+# Provider wording for a declined prompt or answer.
+FILTER_RE = re.compile(r"content[_ ]filter|content management policy|responsibleaipolicyviolation|safety|"
+                       r"prohibited content|blocked", re.I)
+# A short answer that declines instead of doing the task.
+REFUSAL_RE = re.compile(r"^\W*(?:i'?m sorry|sorry|i (?:can(?:no|')t|cannot|am unable|won'?t|will not)|"
+                        r"i'?m (?:not able|unable)|unfortunately,? i)", re.I)
+
+
+def is_refusal_text(text: str) -> bool:
+    t = (text or "").strip()
+    return len(t) < 600 and "{" not in t and bool(REFUSAL_RE.search(t))
+
+
+_approved: set[str] = set()
+
+
+def _digest(messages: list[dict[str, Any]]) -> str:
+    return hashlib.sha256(json.dumps(messages, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+
+
+def approve(messages: list[dict[str, Any]]) -> None:
+    """Confidential mode: these exact messages passed the local audit and may be sent."""
+    if len(_approved) > 256:
+        _approved.clear()
+    _approved.add(_digest(messages))
+
+
+def _guard(messages: list[dict[str, Any]]) -> None:
+    if not settings.confidential():
+        return
+    text = json.dumps(messages, ensure_ascii=False)
+    found = sensitive.hits(text)
+    if _digest(messages) not in _approved or found:
+        raise HostedBlocked("confidential mode: this request was not cleared by the local audit"
+                            + (f" (listed terms: {', '.join(found[:5])})" if found else ""))
 
 
 async def _post(url: str, body: dict[str, Any], headers: dict[str, str], timeout: float) -> dict[str, Any]:
@@ -42,6 +90,9 @@ async def _post(url: str, body: dict[str, Any], headers: dict[str, str], timeout
                 data = None
             err = (data[0] if isinstance(data, list) and data else data or {}).get("error") or {}
             last = f"HTTP {r.status_code}: {(err.get('message') if isinstance(err, dict) else err) or r.text[:200]}"
+            code = str(err.get("code") or "") if isinstance(err, dict) else ""
+            if r.status_code == 400 and (FILTER_RE.search(code) or FILTER_RE.search(last)):
+                raise HostedRefusal(last)
             if r.status_code not in RETRY_STATUSES:
                 raise HostedError(last)
         if attempt < len(BACKOFF_S):
@@ -64,19 +115,29 @@ def wire(target: dict[str, Any], body: dict[str, Any]) -> dict[str, Any]:
 
 
 async def chat(target: dict[str, Any], body: dict[str, Any], timeout: float = 300.0) -> str:
-    """OpenAI-style chat/completions on the target's endpoint; returns the message content."""
+    """OpenAI-style chat/completions on the target's endpoint; returns the message content.
+    Raises HostedRefusal when the provider filters the request or the model declines it."""
+    _guard(body["messages"])
     data = await _post(f"{target['base_url']}/chat/completions", wire(target, body),
                        {"Authorization": f"Bearer {target['key']}"}, timeout)
     choice = (data.get("choices") or [{}])[0]
-    text = ((choice.get("message") or {}).get("content") or "").strip()
+    msg = choice.get("message") or {}
+    text = (msg.get("content") or "").strip()
+    finish = str(choice.get("finish_reason") or "")
+    if FILTER_RE.search(finish) or msg.get("refusal"):
+        raise HostedRefusal(f"declined (finish_reason={finish}{', ' + str(msg['refusal'])[:200] if msg.get('refusal') else ''})")
     if not text:
-        raise HostedError(f"empty answer (finish_reason={choice.get('finish_reason')})")
+        raise HostedError(f"empty answer (finish_reason={finish})")
+    if is_refusal_text(text):
+        raise HostedRefusal(f"declined: {text[:200]}")
     return text
 
 
 async def gemini_video(target: dict[str, Any], system: str, parts: list[dict[str, Any]], *, max_tokens: int,
                        temperature: float, timeout: float = 300.0) -> str:
     """Gemini's native generateContent (takes inline video); returns the text parts joined."""
+    if settings.confidential():
+        raise HostedBlocked("confidential mode: reference media stays on this server")
     body = {
         "systemInstruction": {"parts": [{"text": system}]},
         "contents": [{"role": "user", "parts": parts}],

@@ -9,7 +9,7 @@ import random
 import time
 from typing import Any, Callable
 
-from .. import config
+from .. import config, settings
 from ..jobs import Job, JobManager, ValidationError, new_id
 from . import brief as brieflib
 from . import clips as cliplib
@@ -134,7 +134,12 @@ class CineService:
         remaining = sum(c.get("estimateS", 0) for c in clips if c["status"] in ("idle", "error") and not c["takes"])
         cfg = resolve_config(project, scene)
         look = shotlib.effective_look(resolve_look(project, scene), project.get("resolvedLook") or {})
-        return {**{k: v for k, v in scene.items() if k != "cut"}, "cuts": scene.get("cuts") or {},
+        plan = scene.get("plan")
+        if plan and plan.get("confidential"):
+            # the withheld originals stay in the database; the UI only shows what the cloud saw
+            plan = {**plan, "confidential": {k: v for k, v in plan["confidential"].items() if k != "vault"}}
+        return {**{k: v for k, v in scene.items() if k not in ("cut", "plan")}, "plan": plan,
+                "cuts": scene.get("cuts") or {},
                 "effective": {"config": cfg, "look": look}, "clips": clips,
                 "estimateS": round(remaining * int(cfg["takes"])), "warnings": scene.get("warnings") or []}
 
@@ -401,7 +406,7 @@ class CineService:
             look = shotlib.effective_look(resolve_look(project, scene), project.get("resolvedLook") or {})
             audio = resolve_audio(project)
             continuous = is_continuous(resolve_config(project, scene))
-            h = shotlib.plan_hash(scene, look, subjects, audio, method, continuous)
+            h = shotlib.plan_hash(scene, look, subjects, audio, method, continuous, settings.confidential())
             if not force and scene.get("plan") and scene["plan"].get("hash") == h and scene.get("shots"):
                 return self.scene_api(scene, project)
             prev = [s for s in self.store.scenes(project["id"]) if s["idx"] == scene["idx"] - 1 and s.get("plan")]
@@ -416,6 +421,7 @@ class CineService:
                              "summary": result["summary"], "soundscape": result["soundscape"],
                              "music": result["music"], "tempo": result["tempo"],
                              "continuity": "continuous" if continuous else "cuts",
+                             **({"confidential": result["confidential"]} if result.get("confidential") else {}),
                              "resolvedLook": result["resolvedLook"], "warnings": warnings + result["warnings"]}
             project = self.store.project(project["id"])
             resolved = dict(project.get("resolvedLook") or {})

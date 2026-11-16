@@ -1,0 +1,13 @@
+{
+  "_doc": "Confidential mode: text that matches any of these never goes to a hosted model. Case-insensitive whole words; a trailing * matches any ending. A backstop for the local model's own check, so it errs toward catching too much.",
+  "terms": [
+    "sex", "sexy", "sexual*", "sexually", "nude*", "naked*", "nudity", "topless", "bottomless", "undress*",
+    "striptease", "stripping", "breast*", "boob*", "tit", "tits", "titties", "nipple*", "areola*", "cleavage",
+    "genital*", "vagina*", "vulva*", "pussy", "labia", "clit*", "penis*", "cock", "cocks", "dick", "dicks",
+    "erection*", "testic*", "butt", "buttocks", "ass", "arse", "anal", "anus", "crotch", "groin",
+    "pubic", "shaven", "shaved", "erotic*", "orgasm*", "climax*", "masturbat*", "fondl*", "grope*", "groping",
+    "porn*", "xxx", "nsfw", "intercourse", "fuck*", "horny", "aroused", "arousal", "lust*", "sensual*",
+    "seductive*", "seduc*", "foreplay", "oral", "blowjob*", "handjob*", "cum", "cumming", "semen", "lingerie",
+    "thong*", "g-string*", "bra", "bras", "panties", "underwear"
+  ]
+}

@@ -158,7 +158,19 @@ export interface PlanMeta {
   music: string
   tempo: string
   continuity?: Continuity // what the shots were planned for; older plans are 'cuts'
+  confidential?: ConfidentialRecord // set when planned in confidential mode
   resolvedLook: Partial<Record<LookField, string>>
+  warnings: string[]
+}
+
+/** How a confidential plan was made. The withheld originals never reach the UI. */
+export interface ConfidentialRecord {
+  outcome: 'cloud' | 'local'
+  model: string | null // hosted model that planned it
+  level: 1 | 2 | 3 | null // redaction level the cloud saw
+  tokens: number // private details kept on this server
+  attempts: { level: number; model: string; outcome: 'ok' | 'refused' | 'error' | 'audit_failed' | 'redact_failed'; detail: string }[]
+  sent: { model: string; level: number; user: string }[] // exactly what each hosted call received
   warnings: string[]
 }
 

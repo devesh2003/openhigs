@@ -439,10 +439,10 @@ export interface LlmModelOption {
   efforts: Record<'off' | Effort, string> | null // reasoning_effort sent per level (null: local Qwen)
 }
 export interface Settings {
-  llm: { model: string; effort: Effort; thinking: Record<ThinkingUse, boolean> }
+  llm: { model: string; effort: Effort; confidential: boolean; thinking: Record<ThinkingUse, boolean> }
   options: { models: LlmModelOption[]; efforts: Effort[] }
 }
-export type LlmPatch = { model?: string; effort?: Effort; thinking?: Partial<Record<ThinkingUse, boolean>> }
+export type LlmPatch = { model?: string; effort?: Effort; confidential?: boolean; thinking?: Partial<Record<ThinkingUse, boolean>> }
 
 export const settingsApi = {
   get: () => request<Settings>('/api/settings'),

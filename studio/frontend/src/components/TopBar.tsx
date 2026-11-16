@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import { Brain, ChevronDown, Clapperboard, Cpu, LibraryBig, Sparkles } from 'lucide-react'
+import { Brain, ChevronDown, Clapperboard, Cpu, LibraryBig, Lock, Sparkles } from 'lucide-react'
 import { isMock, settingsApi, type Effort, type LlmPatch, type Settings, type ThinkingUse } from '../api'
 import type { HealthState } from '../hooks/useBackend'
 import { cn } from '../lib/utils'
@@ -91,6 +91,19 @@ function LlmControls({ state }: { state: LlmState }) {
         </p>
       )}
       <div className={section}>
+        <Lock className="size-3" /> Confidential
+      </div>
+      <div className="flex items-start gap-3 rounded-lg px-1.5 py-1.5">
+        <div className="min-w-0 flex-1 text-[11px] leading-snug text-white/40">
+          {hosted
+            ? `${model?.label} plans the structure of a redacted scene; explicit details and reference media stay on this server, written back by local Qwen. Generate briefs and reference analysis run locally.`
+            : 'With local Qwen selected nothing leaves this server anyway. Pick a hosted model to plan studio scenes with it while explicit details stay here.'}
+        </div>
+        <span className="pt-0.5">
+          <Switch label="Confidential mode" checked={s.llm.confidential} onChange={(v) => void state.patch({ confidential: v })} />
+        </span>
+      </div>
+      <div className={section}>
         <Brain className="size-3" /> Thinking effort
       </div>
       <div className="px-1">
@@ -140,6 +153,7 @@ function LlmPill({ info, llm }: { info: PillInfo; llm: LlmState }) {
       >
         <Dot tone={info.tone} />
         {info.label}
+        {llm.settings?.llm.confidential && <Lock aria-label="Confidential mode on" className="size-3 text-accent" />}
         {llm.settings && (
           <span className="inline-flex items-center gap-0.5 text-white/45">
             <Brain className="size-3" />

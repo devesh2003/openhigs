@@ -50,31 +50,41 @@ def _parse(text: str) -> dict[str, Any]:
     return data
 
 
-async def chat_json(system: str, user: str, schema: dict[str, Any], *, name: str, thinking: bool = False,
-                    remote: dict[str, Any] | None = None,
-                    max_tokens: int = 4000, temperature: float = 0.5, timeout: float = 240.0) -> dict[str, Any]:
-    """`remote` (settings.remote) sends the call to a hosted model first, where schema and reasoning
-    work together; when it stays busy or fails, the local model answers instead."""
+async def hosted_json(remote: dict[str, Any], system: str, user: str, schema: dict[str, Any], *, name: str,
+                      max_tokens: int = 4000, temperature: float = 0.5, timeout: float = 240.0) -> dict[str, Any]:
+    """One structured call to a hosted model (settings.remote/target), where schema and reasoning work
+    together. Raises hosted.HostedRefusal when it declines, HostedError/LLMError when it fails."""
     messages = [{"role": "system", "content": system}, {"role": "user", "content": user}]
-    if remote:
-        body = {"temperature": temperature, "max_tokens": max_tokens + 28000, "messages": messages}
-        if remote.get("strict"):
-            body["response_format"] = {"type": "json_schema",
-                                       "json_schema": {"name": name, "schema": schema, "strict": True}}
-        else:
-            # Gemini refuses schemas this size for constrained decoding ("too many states"), so it gets
-            # JSON mode with the schema in the prompt, and the answer is checked here.
-            body["response_format"] = {"type": "json_object"}
-            body["messages"] = [{"role": "system", "content": f"{system}\n\nReply with one JSON object matching "
-                                                              f"this JSON schema:\n{json.dumps(schema)}"}, messages[1]]
-        try:
-            data = _parse(await hosted.chat(remote, body, timeout * 2))
-            missing = [k for k in schema.get("required", []) if k not in data]
-            if not missing:
-                return data
-            log.warning("%s: %s answer lacks %s; using the local model", name, remote["label"], missing)
-        except (hosted.HostedError, LLMError) as e:
-            log.warning("%s: %s failed (%s); using the local model", name, remote["label"], e)
+    body = {"temperature": temperature, "max_tokens": max_tokens + 28000, "messages": messages}
+    if remote.get("strict"):
+        body["response_format"] = {"type": "json_schema",
+                                   "json_schema": {"name": name, "schema": schema, "strict": True}}
+    else:
+        # Gemini refuses schemas this size for constrained decoding ("too many states"), so it gets
+        # JSON mode with the schema in the prompt, and the answer is checked here.
+        body["response_format"] = {"type": "json_object"}
+        body["messages"] = [{"role": "system", "content": f"{system}\n\nReply with one JSON object matching "
+                                                          f"this JSON schema:\n{json.dumps(schema)}"}, messages[1]]
+    data = _parse(await hosted.chat(remote, body, timeout * 2))
+    missing = [k for k in schema.get("required", []) if k not in data]
+    if missing:
+        raise LLMError(f"the answer lacks {missing}")
+    return data
+
+
+def hosted_messages(remote: dict[str, Any], system: str, user: str, schema: dict[str, Any]) -> list[dict[str, Any]]:
+    """The exact messages hosted_json sends (confidential mode audits and approves these)."""
+    if remote.get("strict"):
+        return [{"role": "system", "content": system}, {"role": "user", "content": user}]
+    return [{"role": "system", "content": f"{system}\n\nReply with one JSON object matching "
+                                          f"this JSON schema:\n{json.dumps(schema)}"},
+            {"role": "user", "content": user}]
+
+
+async def local_json(system: str, user: str, schema: dict[str, Any], *, name: str, thinking: bool = False,
+                     max_tokens: int = 4000, temperature: float = 0.5, timeout: float = 240.0) -> dict[str, Any]:
+    """A structured call to the local model (thinking asks for the JSON in the prompt; see module doc)."""
+    messages = [{"role": "system", "content": system}, {"role": "user", "content": user}]
     if thinking:
         body = {
             "model": config.LLM_MODEL, "temperature": temperature,
@@ -101,3 +111,18 @@ async def chat_json(system: str, user: str, schema: dict[str, Any], *, name: str
         "messages": messages,
     }
     return _parse(await _post(body, timeout))
+
+
+async def chat_json(system: str, user: str, schema: dict[str, Any], *, name: str, thinking: bool = False,
+                    remote: dict[str, Any] | None = None,
+                    max_tokens: int = 4000, temperature: float = 0.5, timeout: float = 240.0) -> dict[str, Any]:
+    """`remote` (settings.remote) sends the call to a hosted model first; when it stays busy, declines
+    or fails, the local model answers instead."""
+    if remote:
+        try:
+            return await hosted_json(remote, system, user, schema, name=name, max_tokens=max_tokens,
+                                     temperature=temperature, timeout=timeout)
+        except (hosted.HostedError, LLMError) as e:
+            log.warning("%s: %s failed (%s); using the local model", name, remote["label"], e)
+    return await local_json(system, user, schema, name=name, thinking=thinking, max_tokens=max_tokens,
+                            temperature=temperature, timeout=timeout)

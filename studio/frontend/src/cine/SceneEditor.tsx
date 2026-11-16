@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState } from 'react'
-import { Clapperboard, ListOrdered, Loader2, Play, Quote, Wand2 } from 'lucide-react'
+import { Clapperboard, ListOrdered, Loader2, Lock, Play, Quote, Wand2 } from 'lucide-react'
 import { DeleteButton } from '../components/JobControls'
 import { cn } from '../lib/utils'
 import type { CompileConflict } from './api'
 import { LOOK_LABEL, minutes, optionLabel, sec } from './lib'
-import type { Continuity, LookField, ProjectBundle, Quality, Scene, StudioOptions } from './types'
+import type { ConfidentialRecord, Continuity, LookField, ProjectBundle, Quality, Scene, StudioOptions } from './types'
 import type { StudioApi } from './useStudio'
 import { Btn, Notes, NumberField, Seg, TextField } from './ui'
 
@@ -32,6 +32,57 @@ export function clipSummary(scene: Scene, fps: number): string | null {
   const hi = Math.max(...lens)
   const size = Math.abs(hi - lo) < 0.05 ? `${sec(lo)} s` : `${sec(lo)}–${sec(hi)} s`
   return `${word}: ${scenic.length} clip${scenic.length === 1 ? '' : 's'} of ${size}`
+}
+
+const ATTEMPT_LABEL: Record<ConfidentialRecord['attempts'][number]['outcome'], string> = {
+  ok: 'planned',
+  refused: 'declined',
+  error: 'failed',
+  audit_failed: 'held back by the local check',
+  redact_failed: 'redaction failed',
+}
+
+/** How a confidential plan was made, and exactly what the cloud received. */
+function ConfidentialBadge({ record }: { record: ConfidentialRecord }) {
+  const cloud = record.outcome === 'cloud'
+  return (
+    <details className="mt-2.5 rounded-lg border border-accent/20 bg-accent/[0.04] px-2.5 py-1.5 text-[11.5px] text-white/60 max-lg:text-[12.5px]">
+      <summary className="flex cursor-pointer list-none flex-wrap items-center gap-x-2 gap-y-0.5 touch:min-h-9">
+        <Lock className="size-3.5 shrink-0 text-accent/80" />
+        <span className="font-medium text-white/80">Confidential</span>
+        <span>
+          {cloud
+            ? `${record.tokens} detail${record.tokens === 1 ? '' : 's'} kept on this server · ${record.model} saw redaction level ${record.level}`
+            : 'planned fully on the local model'}
+        </span>
+        <span className="ml-auto text-white/35">what the cloud saw</span>
+      </summary>
+      <div className="mt-2 space-y-2 border-t border-white/[0.06] pt-2">
+        {record.attempts.length > 0 && (
+          <ol className="space-y-0.5">
+            {record.attempts.map((a, i) => (
+              <li key={i}>
+                {i + 1}. {a.model}, level {a.level}: {ATTEMPT_LABEL[a.outcome]}
+                {a.detail && <span className="text-white/35"> ({a.detail})</span>}
+              </li>
+            ))}
+          </ol>
+        )}
+        {record.sent.length === 0 ? (
+          <p className="text-white/45">Nothing was sent to the cloud.</p>
+        ) : (
+          record.sent.map((x, i) => (
+            <div key={i}>
+              <div className="mb-1 text-[10.5px] font-medium tracking-wide text-white/35 uppercase">
+                Sent to {x.model} · level {x.level} (plus the fixed planner instructions)
+              </div>
+              <pre className="scroll-thin max-h-64 overflow-auto rounded-md bg-black/30 p-2 font-mono text-[11px] leading-relaxed whitespace-pre-wrap text-white/65">{x.user}</pre>
+            </div>
+          ))
+        )}
+      </div>
+    </details>
+  )
 }
 
 /** Cuts vs one continuous take (scene-level override). */
@@ -321,6 +372,7 @@ export function SceneEditor({
           ))}
         </div>
       )}
+      {scene.plan?.confidential && <ConfidentialBadge record={scene.plan.confidential} />}
       {warnings.length > 0 && (
         <div className="mt-2.5">
           <Notes items={warnings} />
