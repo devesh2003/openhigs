@@ -126,6 +126,21 @@ class ShotsAndChecksTest(unittest.TestCase):
         self.assertEqual(lines, [{"line": "We only get one shot.", "speaker": "maya"}])
         self.assertEqual(models.mentions('@Maya and @can, @speaks("x")'), ["maya", "can"])
 
+    def test_quality_plan(self):
+        base = models.resolve_config({})
+        self.assertEqual(models.sampling_plan(base, False, False), (20, False, "standard"))
+        self.assertEqual(models.sampling_plan(base, True, False), (25, False, "standard"))
+        fast = models.resolve_config({"config": {"sampling": {"quality": "fast"}}})
+        self.assertEqual(models.sampling_plan(fast, False, False), (8, True, "fast"))
+        self.assertEqual(models.sampling_plan(fast, True, False), (12, False, "fast"))
+        self.assertEqual(models.sampling_plan(fast, False, True), (12, False, "fast"))
+        high = models.resolve_config({"config": {"sampling": {"quality": "high", "steps": 40}}})
+        self.assertEqual(models.sampling_plan(high, True, False), (40, False, "high"))
+        legacy = models.resolve_config({"config": {"sampling": {"turbo": True}}})
+        self.assertEqual(models.sampling_plan(legacy, False, False), (8, True, "fast"))
+        with self.assertRaises(models.ConfigError):
+            models.resolve_config({"config": {"sampling": {"quality": "ultra"}}})
+
     def test_config_resolution(self):
         project = {"config": {"clip": {"targetS": 8.0}}}
         scene = {"configOverrides": {"clip": {"policy": "max"}}}

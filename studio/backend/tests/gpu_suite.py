@@ -252,6 +252,29 @@ def phase_m2(st: Studio, report: dict, assets: dict) -> None:
     report["m2"] = {"project": pid, "router_logs": logs, "frames": frames}
 
 
+def phase_prequel(st: Studio, report: dict, assets: dict) -> None:
+    """Re-render M1's prequel with the arrival-aware brief and measure the join."""
+    pid = report["m1"]["project"]
+    s = next(iter(st.req("GET", f"/api/studio/projects/{pid}")["scenes"]))
+    sid = s["id"]
+    for c in s["clips"]:
+        if c["kind"] == "prequel":
+            st.req("DELETE", f"/api/studio/clips/{c['id']}")
+    s = st.scene(pid, sid)
+    first = s["clips"][0]
+    st.req("POST", f"/api/studio/takes/{first['selectedTake']}/prequel",
+           json={"prompt": "@maya climbs the last metal steps onto @roof, rain on her coat.", "seconds": 5})
+    s = st.wait(pid, sid, all_done, "prequel v2")
+    s, cut = stitch(st, pid, sid, "m1_cut_v2")
+    pre = next(c for c in s["clips"] if c["kind"] == "prequel")
+    seam = s["cuts"]["draft"]["seams"][0]
+    at = seam["atS"]
+    frame(cut, max(0.0, at - 0.4), OUT / "pre2_before.png")
+    frame(cut, at + 0.4, OUT / "pre2_after.png")
+    report["prequel_v2"] = {"seam": seam, "diff": frame_diff(cut, at), "baseline": frame_diff(cut, at / 2),
+                            "detected_cuts": scene_cuts(cut), "brief_tail": pre["brief"].split("[Shot 1]")[-1][:400]}
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--base", default="http://127.0.0.1:8002")
@@ -265,7 +288,7 @@ def main() -> None:
     if "refs" in phases or not assets:
         assets = phase_refs(st, report)
         REPORT.write_text(json.dumps(report, indent=1))
-    for name, fn in (("m1", phase_m1), ("seam", phase_seam), ("m2", phase_m2)):
+    for name, fn in (("m1", phase_m1), ("seam", phase_seam), ("m2", phase_m2), ("prequel", phase_prequel)):
         if name in phases:
             print(f"== {name}", flush=True)
             fn(st, report, assets)

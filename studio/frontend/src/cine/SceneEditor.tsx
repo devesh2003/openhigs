@@ -4,7 +4,7 @@ import { DeleteButton } from '../components/JobControls'
 import { cn } from '../lib/utils'
 import type { CompileConflict } from './api'
 import { LOOK_LABEL, minutes, optionLabel, sec } from './lib'
-import type { LookField, ProjectBundle, Scene, StudioOptions } from './types'
+import type { LookField, ProjectBundle, Quality, Scene, StudioOptions } from './types'
 import type { StudioApi } from './useStudio'
 import { Btn, Notes, NumberField, Seg, TextField } from './ui'
 
@@ -32,6 +32,55 @@ export function clipSummary(scene: Scene, fps: number): string | null {
   const hi = Math.max(...lens)
   const size = Math.abs(hi - lo) < 0.05 ? `${sec(lo)} s` : `${sec(lo)}–${sec(hi)} s`
   return `${word}: ${scenic.length} clip${scenic.length === 1 ? '' : 's'} of ${size}`
+}
+
+/** Quality and takes for this scene's renders, beside the Render button (scene-level overrides). */
+function RenderSettings({ studio, scene }: { studio: StudioApi; scene: Scene }) {
+  const cfg = scene.effective.config
+  const quality: Quality = cfg.sampling.steps ? cfg.sampling.quality : cfg.sampling.turbo && cfg.sampling.quality === 'standard' ? 'fast' : cfg.sampling.quality
+  const qualities = studio.options?.qualities ?? [
+    { id: 'fast' as Quality, label: 'Fast', steps: [8, 12] as [number, number] },
+    { id: 'standard' as Quality, label: 'Standard', steps: [20, 25] as [number, number] },
+    { id: 'high' as Quality, label: 'High', steps: [30, 35] as [number, number] },
+  ]
+  const steps = [...new Set(scene.clips.map((c) => c.steps))].sort((a, b) => a - b)
+  const stepsText = cfg.sampling.steps
+    ? `${cfg.sampling.steps} steps (custom, set in Settings › Render)`
+    : steps.length
+      ? `${steps.length > 1 ? `${steps[0]}–${steps[steps.length - 1]}` : steps[0]} steps`
+      : (() => {
+          const q = qualities.find((x) => x.id === quality)
+          return q ? `${q.steps[0]} steps, ${q.steps[1]} with references` : ''
+        })()
+  const setTakes = (n: number) => void studio.patchScene(scene.id, { configOverrides: { takes: Math.max(1, Math.min(8, n)) } })
+  return (
+    <div className="mt-3 flex flex-wrap items-center gap-2 max-lg:gap-2.5">
+      <span className="text-[11px] font-medium tracking-wide text-white/40 uppercase max-lg:w-full max-lg:text-[11.5px]">Render</span>
+      <Seg<Quality>
+        ariaLabel="Render quality"
+        className="w-[230px] max-lg:w-full"
+        value={quality}
+        onChange={(q) => void studio.patchScene(scene.id, { configOverrides: { sampling: { quality: q, turbo: null, steps: null } } })}
+        options={qualities.map((q) => ({
+          value: q.id,
+          label: q.label,
+          title: `${q.steps[0]} steps text-only, ${q.steps[1]} with references${q.id === 'fast' ? ' (turbo LoRA on text-only clips)' : ''}`,
+        }))}
+      />
+      <div className="flex h-8 items-center rounded-lg border border-white/[0.08] bg-white/[0.03] max-lg:h-10" role="group" aria-label="Takes per clip">
+        <button type="button" aria-label="Fewer takes" className="h-full px-2.5 text-white/60 hover:text-white disabled:opacity-30" disabled={cfg.takes <= 1} onClick={() => setTakes(cfg.takes - 1)}>
+          −
+        </button>
+        <span className="min-w-[64px] text-center text-[12px] text-white/80 tabular-nums max-lg:text-[13px]">
+          {cfg.takes} take{cfg.takes === 1 ? '' : 's'}
+        </span>
+        <button type="button" aria-label="More takes" className="h-full px-2.5 text-white/60 hover:text-white disabled:opacity-30" disabled={cfg.takes >= 8} onClick={() => setTakes(cfg.takes + 1)}>
+          +
+        </button>
+      </div>
+      {stepsText && <span className="text-[11px] text-white/40 tabular-nums max-lg:text-[12px]">{stepsText}</span>}
+    </div>
+  )
 }
 
 export function SceneEditor({
@@ -153,6 +202,8 @@ export function SceneEditor({
           </span>
         </div>
       </div>
+
+      <RenderSettings studio={studio} scene={scene} />
 
       <div className="mt-3 flex flex-wrap items-center gap-2">
         <Seg

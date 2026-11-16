@@ -17,6 +17,22 @@ TIERS = ("native", "draft")
 MASTER_TARGETS = ("none", "1080p", "2k")
 SUBJECT_KINDS = ("character", "product", "location", "prop", "style", "motion")
 MUSIC_MODES = ("h3", "none")
+QUALITIES = ("fast", "standard", "high")
+# (text-only clip, clip with references or anchored frames). Fast on a text-only clip uses the
+# turbo LoRA at 8 steps; with references it stays off the LoRA, which barely applies them.
+QUALITY_STEPS = {"fast": (8, 12), "standard": (20, 25), "high": (30, 35)}
+
+
+def sampling_plan(cfg: dict[str, Any], has_refs: bool, has_guides: bool) -> tuple[int, bool, str]:
+    """(steps, turbo, quality) for a clip under a resolved config."""
+    s = cfg["sampling"]
+    quality = s.get("quality") or "standard"
+    if s.get("turbo") and quality == "standard":
+        quality = "fast"
+    turbo = quality == "fast" and not has_refs and not has_guides
+    plain, conditioned = QUALITY_STEPS[quality]
+    steps = int(s["steps"]) if s.get("steps") else (plain if not (has_refs or has_guides) else conditioned)
+    return steps, turbo and not s.get("steps"), quality
 DIALOGUE_LANGUAGES = ("English", "Chinese", "Japanese", "Korean", "Spanish", "French", "German",
                       "Portuguese", "Italian", "Russian", "Arabic", "Hindi")
 
@@ -32,8 +48,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "maxChainDepth": 3,
     },
     "output": {"aspect": "16:9", "tier": "native"},
-    # steps None = 20, or 25 when references are attached.
-    "sampling": {"steps": None, "turbo": False},
+    # quality picks the steps unless `steps` is set (see QUALITY_STEPS); `turbo` is the legacy spelling of fast.
+    "sampling": {"quality": "standard", "steps": None, "turbo": False},
     "takes": 2,
     "master": {"target": "none"},
 }
@@ -120,6 +136,8 @@ def validate_config(cfg: dict[str, Any]) -> dict[str, Any]:
         raise ConfigError(f"output.aspect must be one of {ASPECTS}")
     if o.get("tier", "native") not in TIERS:
         raise ConfigError(f"output.tier must be one of {TIERS}")
+    if (s.get("quality") or "standard") not in QUALITIES:
+        raise ConfigError(f"sampling.quality must be one of {QUALITIES}")
     if s.get("steps") is not None and not 4 <= int(s["steps"]) <= 50:
         raise ConfigError("sampling.steps must be 4-50")
     if not 1 <= int(cfg["takes"]) <= 8:

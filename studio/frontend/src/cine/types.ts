@@ -8,6 +8,7 @@ export type Policy = 'auto' | 'fixed' | 'max'
 export type SeamMode = 'cut-only' | 'allow-in-shot'
 export type Tier = 'native' | 'draft'
 export type MasterTarget = 'none' | '1080p' | '2k'
+export type Quality = 'fast' | 'standard' | 'high'
 export type CutResolution = 'draft' | '1080p' | '2k'
 export type SubjectKind = 'character' | 'product' | 'location' | 'prop' | 'style' | 'motion'
 export type Retention =
@@ -30,7 +31,8 @@ export interface GenConfig {
     maxChainDepth: number
   }
   output: { aspect: Aspect; tier: Tier }
-  sampling: { steps: number | null; turbo: boolean } // steps null = 20 (25 with references)
+  // quality picks the steps unless steps is set; see StudioOptions.qualities
+  sampling: { quality: Quality; steps: number | null; turbo: boolean }
   takes: number
   master: { target: MasterTarget }
 }
@@ -86,6 +88,7 @@ export interface StudioOptions {
   grid: number[] // trained frame grid, 124..362
   fps: number
   costTable: CostRow[]
+  qualities: { id: Quality; label: string; steps: [number, number] }[] // [text-only, with references]
 }
 
 export interface Project {
@@ -197,6 +200,7 @@ export interface Clip {
   width: number
   height: number
   steps: number
+  quality: Quality
   shots: Shot[] // clip-relative
   refs: RouterRef[]
   routerLog: string[]

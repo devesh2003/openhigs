@@ -24,7 +24,7 @@ type Tab = 'size' | 'film' | 'audio' | 'refs' | 'brief'
 type ConfigLevel = 'project' | 'scene' | 'clip'
 
 const TABS: Array<{ value: Tab; label: string }> = [
-  { value: 'size', label: 'Clip size' },
+  { value: 'size', label: 'Clip & render' },
   { value: 'film', label: 'Film' },
   { value: 'audio', label: 'Audio' },
   { value: 'refs', label: 'Refs' },
@@ -159,17 +159,31 @@ function ClipSizeTab({ studio, scene, clip }: { studio: StudioApi; scene: Scene 
           </div>
         </Field>
       </div>
-      <div className="grid grid-cols-3 gap-2">
+      <Field
+        label="Quality"
+        {...field(['sampling', 'quality'])}
+        hint={(() => {
+          const q = options.qualities?.find((x) => x.id === cfg.sampling.quality)
+          return q ? `${q.steps[0]} / ${q.steps[1]} steps` : undefined
+        })()}
+      >
+        <Seg
+          ariaLabel="Render quality"
+          value={cfg.sampling.quality ?? 'standard'}
+          onChange={(q) => apply(['sampling', 'quality'], q)}
+          options={(options.qualities ?? []).map((q) => ({
+            value: q.id,
+            label: q.label,
+            title: `${q.steps[0]} steps text-only, ${q.steps[1]} with references`,
+          }))}
+        />
+      </Field>
+      <div className="grid grid-cols-2 gap-2">
         <Field label="Takes" {...field(['takes'])}>
           <NumberField ariaLabel="Takes per clip" value={cfg.takes} min={1} max={8} onCommit={(n) => n != null && apply(['takes'], Math.round(n))} />
         </Field>
-        <Field label="Steps" {...field(['sampling', 'steps'])}>
-          <NumberField ariaLabel="Sampling steps" value={cfg.sampling.steps} min={4} max={50} allowEmpty placeholder="auto" onCommit={(n) => apply(['sampling', 'steps'], n == null ? null : Math.round(n))} />
-        </Field>
-        <Field label="Turbo" {...field(['sampling', 'turbo'])}>
-          <div className="flex h-8 items-center max-lg:h-10">
-            <Switch label="Turbo sampling" checked={cfg.sampling.turbo} onChange={(b) => apply(['sampling', 'turbo'], b)} />
-          </div>
+        <Field label="Steps (override)" {...field(['sampling', 'steps'])}>
+          <NumberField ariaLabel="Sampling steps" value={cfg.sampling.steps} min={4} max={50} allowEmpty placeholder="from quality" onCommit={(n) => apply(['sampling', 'steps'], n == null ? null : Math.round(n))} />
         </Field>
       </div>
       <div className="grid grid-cols-2 gap-2 max-sm:grid-cols-1">
@@ -189,7 +203,10 @@ function ClipSizeTab({ studio, scene, clip }: { studio: StudioApi; scene: Scene 
         />
       </Field>
       {studio.isBusy(key) && <p className="text-[10.5px] text-white/35">Saving…</p>}
-      <p className="text-[10.5px] leading-snug text-white/30">Clip size changes re-plan clips on the next Compile and mark rendered takes stale.</p>
+      <p className="text-[10.5px] leading-snug text-white/30">
+        Quality, steps, takes and aspect apply to the compiled clips right away. Clip size changes re-plan clips on the next
+        Compile. Either way, takes rendered with the old settings are marked stale.
+      </p>
     </div>
   )
 }

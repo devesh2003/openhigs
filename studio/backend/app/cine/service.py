@@ -17,9 +17,9 @@ from . import look as looklib
 from . import shots as shotlib
 from .llm import LLMError
 from .models import (DEFAULT_AUDIO, DEFAULT_CONFIG, DEFAULT_LOOK, DIALOGUE_LANGUAGES, FPS, LOOK_FIELDS,
-                     MASTER_TARGETS, POLICIES, SEAMS, SUBJECT_KINDS, TIERS, ASPECTS, ConfigError, clean_handle,
+                     MASTER_TARGETS, POLICIES, QUALITIES, QUALITY_STEPS, SEAMS, SUBJECT_KINDS, TIERS, ASPECTS, ConfigError, clean_handle,
                      deep_merge, new_project, new_scene, new_subject, prune_overrides, resolve_audio,
-                     resolve_config, resolve_look, validate_config)
+                     resolve_config, resolve_look, sampling_plan, validate_config)
 from .router import route
 from .sheets import sheet_maker
 from .store import CineStore, NotFound
@@ -80,6 +80,7 @@ class CineService:
             "masterTargets": list(MASTER_TARGETS), "subjectKinds": list(SUBJECT_KINDS),
             "languages": list(DIALOGUE_LANGUAGES), "grid": cliplib.grid_frames(), "fps": FPS,
             "costTable": cliplib.cost_table(),
+            "qualities": [{"id": q, "label": q.capitalize(), "steps": list(QUALITY_STEPS[q])} for q in QUALITIES],
         }
 
     # ------------------------------------------------------------ serialization
@@ -181,6 +182,9 @@ class CineService:
         if audio["music"] not in ("h3", "none"):
             raise StudioError("audio.music must be h3 or none")
         self.store.save_project(p)
+        if body.get("config") is not None:
+            for s in self.store.scenes(pid):
+                self._refresh_clips(s["id"])
         self.notify(pid)
         return self.bundle(pid)
 
@@ -330,8 +334,19 @@ class CineService:
         project = self.store.project(scene["project_id"])
         self._scene_fields(scene, body, project)
         self.store.save_scene(scene)
+        if body.get("configOverrides") is not None:
+            self._refresh_clips(sid)
         self.notify(project["id"], sid)
-        return self.scene_api(scene, project)
+        return self.scene_api(self.store.scene(sid), project)
+
+    def _refresh_clips(self, sid: str) -> None:
+        """Re-apply render settings (quality, steps, takes, aspect) to compiled clips without re-planning
+        their boundaries; clip-size changes still need a Compile."""
+        for clip in self.store.clips(sid):
+            try:
+                self._recompile_one(clip["id"])
+            except (StudioError, NotFound, ConfigError) as e:
+                log.warning("could not refresh clip %s: %s", clip["id"], e)
 
     def _delete_scene_takes(self, sid: str) -> list[Job]:
         doomed = []
@@ -553,10 +568,10 @@ class CineService:
             shots=local, render_frames=render, lead_frames=lead if kind != "prequel" else 0, width=width,
             height=height, refs=refs, subjects=ctx["subjects"], look=ctx["look"], audio=ctx["audio"],
             plan=scene.get("plan"), continuation="tail" if (lead and kind != "prequel") else ("head" if kind == "prequel" else ""))
-        turbo = bool(ccfg["sampling"].get("turbo")) and not refs and not lead
-        steps = int(ccfg["sampling"]["steps"] or (config.QUALITY_STEPS["fast"] if turbo else 25 if refs else 20))
-        if ccfg["sampling"].get("turbo") and not turbo:
-            warnings.append("Turbo applies only to text-only clips with no anchored frames; rendering at full steps.")
+        steps, turbo, quality = sampling_plan(ccfg, bool(refs), bool(lead))
+        if quality == "fast" and not turbo and not ccfg["sampling"].get("steps"):
+            warnings.append(f"Fast quality: {steps} steps without the turbo LoRA, which barely applies references "
+                            "or anchored frames.")
         ref_video_s = sum(float((ctx["uploads"].get(r["upload_id"]) or {}).get("duration_s") or 0)
                           for r in refs if r["kind"] == "video")
         warnings += cliplib.validate_clip({"startS": 0, "endS": span_frames / FPS, "renderFrames": render}, ccfg,
@@ -573,7 +588,7 @@ class CineService:
         clip.update({
             "kind": kind, "shots": local, "renderFrames": render, "leadFrames": lead, "keepStart": keep_start,
             "keepEnd": keep_end, "mode": compiled["mode"], "width": width, "height": height, "steps": steps,
-            "turbo": turbo, "refs": refs, "routerLog": router_log, "guides": guides, "brief": brief_text,
+            "turbo": turbo, "quality": quality, "refs": refs, "routerLog": router_log, "guides": guides, "brief": brief_text,
             "compiledBrief": compiled["text"], "briefHash": hashlib.sha256(brief_text.encode()).hexdigest()[:16],
             "briefCustom": bool(clip.get("briefCustom")), "warnings": warnings, "findings": compiled["findings"],
             "resolvedConfig": ccfg, "renderSig": sig,
