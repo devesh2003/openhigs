@@ -8,6 +8,9 @@ function sortJobs(list: ClientJob[]): ClientJob[] {
   return list.sort((a, b) => (b.created_at > a.created_at ? 1 : b.created_at < a.created_at ? -1 : 0))
 }
 
+/** Cinematic studio takes and their masters live in the Studio tab, never in the gallery. */
+const isStudioJob = (job: Job) => job.scope === 'studio'
+
 function toUpscaleEntry(up: Job): UpscaleEntry | null {
   const res = up.resolution
   if (res !== '1080p' && res !== '2k') return null
@@ -43,6 +46,7 @@ export function useJobs() {
   const orphanUpscales = useRef(new Map<string, Job>())
 
   const ingest = useCallback((incoming: Job) => {
+    if (isStudioJob(incoming)) return
     const now = Date.now()
     setJobs((prev) => {
       if (incoming.kind === 'upscale' || incoming.parent_id) {
@@ -77,7 +81,7 @@ export function useJobs() {
   const refresh = useCallback(async () => {
     const startedAt = Date.now()
     try {
-      const list = await api.listJobs()
+      const list = (await api.listJobs()).filter((j) => !isStudioJob(j))
       setJobs((prev) => {
         const byId = new Map(prev.map((j) => [j.id, j]))
         const merged: ClientJob[] = list.map((j) => {
@@ -102,7 +106,9 @@ export function useJobs() {
     void refresh()
     let first = true
     const unsubscribe = api.subscribe(
-      (msg) => ingest(msg.job),
+      (msg) => {
+        if (msg.type === 'job') ingest(msg.job)
+      },
       (isConnected) => {
         setConnected(isConnected)
         // Resync after a reconnect: we may have missed updates while disconnected.

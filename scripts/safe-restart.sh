@@ -7,6 +7,11 @@ PORT="$(sed -n 's/^STUDIO_PORT=//p' "$H3_ROOT/.env" | tail -n1)"
 SERVICES=("${@:-openhigs-studio}")
 
 busy() {
+  local q
+  if q="$(curl -sf "http://127.0.0.1:${PORT:-8001}/api/queue")"; then
+    python3 -c 'import json, sys; q = json.loads(sys.argv[1]); print(q["queued"] + q["running"])' "$q"
+    return
+  fi
   curl -sf "http://127.0.0.1:${PORT:-8001}/api/jobs" | python3 -c '
 import json, sys
 jobs = json.load(sys.stdin)["jobs"]

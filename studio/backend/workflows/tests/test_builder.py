@@ -334,5 +334,157 @@ class UpscaleTests(BuilderTestCase):
             self.up(video="")
 
 
+def clip(**kw):
+    p = {"brief": "[Shot 1] A lighthouse keeper climbs the stairs at dusk. @hero <Picture 1>", "mode": "fl2va",
+         "width": 1344, "height": 768, "frames": 124, "steps": 20, "turbo": False, "seed": 77,
+         "output_prefix": "cine/p1/c1", "images": [], "videos": [], "audios": [], "guides": []}
+    p.update(kw)
+    return p
+
+
+class ClipTests(BuilderTestCase):
+    def build(self, **kw):
+        g, out = builder.build_clip(clip(**kw))
+        self.assertWellFormed(g, out)
+        self.assertEqual(out, {"video": "18", "brief": "19"})
+        return g
+
+    def test_ref2va_with_image_video_audio(self):
+        g = self.build(mode="ref2va", frames=240, width=1350, height=760, ref_image_size="max",
+                       images=[{"file": "a.png"}, {"file": "b.png"}],
+                       videos=[{"file": "v.mp4", "audio": True}], audios=[{"file": "s.wav"}])
+        self.assertEqual(g["1"]["inputs"]["unet_name"], builder.DIT_REF2VA)
+        for nid in ("6", "7", "8"):
+            self.assertNotIn(nid, g)
+        cond = g["5"]["inputs"]
+        self.assertEqual((cond["width"], cond["height"], cond["length"]), (1344, 768, 243))
+        self.assertEqual(cond["ref_image_size"], "max")
+        self.assertEqual(cond["ref_images.ref_image_0"], ["100", 0])
+        self.assertEqual(cond["ref_images.ref_image_1"], ["101", 0])
+        self.assertEqual(cond["ref_videos.ref_video_0"], ["120", 0])
+        self.assertEqual(cond["ref_video_audios.ref_video_audio_0"], ["120", 2])
+        self.assertEqual(cond["ref_audios.ref_audio_0"], ["140", 0])
+        self.assertEqual(g["120"]["inputs"]["video"], "v.mp4")
+        self.assertEqual(g["140"]["inputs"]["audio"], "s.wav")
+        self.assertEqual(g["12"]["inputs"]["conditioning"], ["5", 0])
+        self.assertEqual(g["15"]["inputs"]["latent_image"], ["5", 1])
+        self.assertNotIn("10", g)
+        self.assertEqual(g["12"]["inputs"]["model"], ["1", 0])
+        self.assertEqual(g["14"]["inputs"]["steps"], 20)
+        self.assertEqual(g["11"]["inputs"]["noise_seed"], 77)
+        self.assertEqual(g["18"]["inputs"]["filename_prefix"], "cine/p1/c1")
+
+    def test_fl2va_text_only(self):
+        g = self.build(steps=12)
+        self.assertEqual(g["1"]["inputs"]["unet_name"], builder.DIT_FL2VA)
+        for nid in ("5", "7", "8"):
+            self.assertNotIn(nid, g)
+        c = g["6"]["inputs"]
+        self.assertEqual((c["width"], c["height"], c["length"]), (1344, 768, 124))
+        self.assertNotIn("first_frame", c)
+        self.assertNotIn("last_frame", c)
+        self.assertEqual(g["12"]["inputs"]["conditioning"], ["6", 0])
+        self.assertEqual(g["15"]["inputs"]["latent_image"], ["6", 1])
+        self.assertEqual(g["14"]["inputs"]["steps"], 12)
+        self.assertFalse([n for n in g.values() if n["class_type"] == "MiniMaxH3AddGuide"])
+
+    def test_fl2va_tail_and_image_guides(self):
+        g = self.build(frames=243, guides=[
+            {"file": "prev_tail.mp4", "kind": "video", "frame_idx": 0, "frames": 22, "audio": True},
+            {"file": "end.png", "kind": "image", "frame_idx": -1}])
+        tail, img = g["160"], g["161"]
+        self.assertEqual(tail["class_type"], "VHS_LoadVideo")
+        self.assertEqual(tail["inputs"], {"video": "prev_tail.mp4", "force_rate": 24, "custom_width": 0,
+                                          "custom_height": 0, "frame_load_cap": 22, "skip_first_frames": 0,
+                                          "select_every_nth": 1, "format": "None"})
+        self.assertEqual(img, {"class_type": "LoadImage", "_meta": img["_meta"], "inputs": {"image": "end.png"}})
+        first, second = g["180"]["inputs"], g["181"]["inputs"]
+        self.assertEqual(g["180"]["class_type"], "MiniMaxH3AddGuide")
+        self.assertEqual(first, {"positive": ["6", 0], "vae": ["3", 0], "latent": ["6", 1], "image": ["160", 0],
+                                 "frame_idx": 0, "audio_vae": ["4", 0], "audio": ["160", 2]})
+        self.assertEqual(second, {"positive": ["180", 0], "vae": ["3", 0], "latent": ["6", 1],
+                                  "image": ["161", 0], "frame_idx": -1})
+        self.assertEqual(g["12"]["inputs"]["conditioning"], ["181", 0])
+        self.assertEqual(g["15"]["inputs"]["latent_image"], ["6", 1])
+
+    def test_video_guide_without_audio(self):
+        g = self.build(guides=[{"file": "t.mp4", "kind": "video", "frame_idx": -22, "frames": 22}])
+        self.assertNotIn("audio", g["180"]["inputs"])
+        self.assertNotIn("audio_vae", g["180"]["inputs"])
+        self.assertEqual(g["12"]["inputs"]["conditioning"], ["180", 0])
+
+    def test_ref2va_with_guide(self):
+        g = self.build(mode="ref2va", images=[{"file": "hero.png"}],
+                       guides=[{"file": "tail.mp4", "kind": "video", "frame_idx": 0, "frames": 5, "audio": False}])
+        self.assertEqual(g["1"]["inputs"]["unet_name"], builder.DIT_REF2VA)
+        self.assertEqual(g["180"]["inputs"]["positive"], ["5", 0])
+        self.assertEqual(g["180"]["inputs"]["latent"], ["5", 1])
+        self.assertEqual(g["12"]["inputs"]["conditioning"], ["180", 0])
+        self.assertEqual(g["15"]["inputs"]["latent_image"], ["5", 1])
+        self.assertEqual(g["5"]["inputs"]["ref_images.ref_image_0"], ["100", 0])
+
+    def test_turbo_rules(self):
+        g = self.build(turbo=True, steps=4)
+        self.assertEqual(g["10"]["inputs"]["strength_model"], builder.TURBO_LORA_STRENGTH)
+        self.assertEqual(g["10"]["inputs"]["model"], ["1", 0])
+        self.assertEqual(g["12"]["inputs"]["model"], ["10", 0])
+        self.assertEqual(g["14"]["inputs"]["model"], ["10", 0])
+        self.assertEqual(g["14"]["inputs"]["steps"], 4)
+        with self.assertRaises(ValueError):
+            builder.build_clip(clip(turbo=True, mode="ref2va", images=[{"file": "a.png"}]))
+        with self.assertRaises(ValueError):
+            builder.build_clip(clip(turbo=True, guides=[{"file": "e.png", "kind": "image", "frame_idx": 0}]))
+
+    def test_links_point_at_existing_nodes(self):
+        for kw in (dict(), dict(turbo=True),
+                   dict(mode="ref2va", images=[{"file": f"{i}.png"} for i in range(9)],
+                        videos=[{"file": "v.mp4", "audio": True}], audios=[{"file": "s.wav"}],
+                        guides=[{"file": "g.png", "kind": "image", "frame_idx": 10},
+                                {"file": "t.mp4", "kind": "video", "frame_idx": -30, "frames": 22, "audio": True}])):
+            g, _ = builder.build_clip(clip(**kw))
+            for nid, key, (src, slot) in links(g):
+                self.assertIn(src, g, f"{kw}: node {nid}.{key} points at missing node {src}")
+
+    def test_brief_is_verbatim(self):
+        brief = '@maya @speaks("Hi.") <Picture 1> [Shot 2] keeps @mentions as typed'
+        g = self.build(mode="ref2va", brief=brief, images=[{"file": "maya.png", "name": "maya"}])
+        self.assertEqual(g["9"]["inputs"]["value"], brief)
+        self.assertEqual(g["19"]["inputs"]["text"], ["9", 0])
+
+    def test_template_is_not_mutated(self):
+        self.build(guides=[{"file": "e.png", "kind": "image", "frame_idx": 0}])
+        self.assertNotIn("180", builder._template("draft_raw.json"))
+        self.assertIn("10", builder._template("draft_raw.json"))
+
+    def test_bad_params(self):
+        img = [{"file": "a.png"}]
+        for bad in (dict(brief=""), dict(brief=None), dict(mode="t2v"), dict(mode=None), dict(steps=0),
+                    dict(steps=None), dict(output_prefix="../x"), dict(width=None),
+                    dict(mode="ref2va"),
+                    dict(images=img),
+                    dict(mode="ref2va", images=[{"file": f"{i}.png"} for i in range(10)]),
+                    dict(mode="ref2va", images=[{"file": f"{i}.png"} for i in range(9)],
+                         videos=[{"file": "v.mp4", "audio": True}], audios=[{"file": "s.wav"}, {"file": "t.wav"}]),
+                    dict(ref_image_size="huge"),
+                    dict(guides=[{"file": "x", "kind": "audio", "frame_idx": 0}]),
+                    dict(guides=[{"file": "", "kind": "image", "frame_idx": 0}]),
+                    dict(guides=[{"file": "x.png", "kind": "image"}]),
+                    dict(guides=[{"file": "x.png", "kind": "image", "frame_idx": 0, "audio": True}]),
+                    dict(guides=[{"file": "x.mp4", "kind": "video", "frame_idx": 0}]),
+                    dict(guides=[{"file": "x.mp4", "kind": "video", "frame_idx": 0, "frames": 0}]),
+                    dict(guides=[{"file": "x.mp4", "kind": "video", "frame_idx": 110, "frames": 22}]),
+                    dict(guides=[{"file": "x.mp4", "kind": "video", "frame_idx": -10, "frames": 22}]),
+                    dict(guides=[{"file": "x.mp4", "kind": "video", "frame_idx": -130, "frames": 22}]),
+                    dict(guides=[{"file": "x.png", "kind": "image", "frame_idx": 124}]),
+                    dict(guides=[{"file": "x.png", "kind": "image", "frame_idx": -125}])):
+            with self.assertRaises(ValueError, msg=str(bad)):
+                builder.build_clip(clip(**bad))
+        # the fit check runs against the snapped length (130 -> 141)
+        g = self.build(frames=130, guides=[{"file": "x.mp4", "kind": "video", "frame_idx": 119, "frames": 22}])
+        self.assertEqual(g["6"]["inputs"]["length"], 141)
+        self.build(guides=[{"file": "x.png", "kind": "image", "frame_idx": -123},
+                           {"file": "y.png", "kind": "image", "frame_idx": 123}])
+
+
 if __name__ == "__main__":
     unittest.main()

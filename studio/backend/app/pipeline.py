@@ -231,6 +231,63 @@ async def run_draft(mgr: "JobManager", job: Job) -> None:
     await finalize_output(mgr, job, dest)
 
 
+# ---------------------------------------------------------------- studio clip
+
+async def prepare_guides(mgr: "JobManager", job: Job) -> list[dict[str, Any]]:
+    """Cut each guide's frames (plus audio) out of the take it anchors to; returns local files."""
+    from .cine import stitch_media
+
+    out = []
+    for i, g in enumerate(job.extra.get("guides") or []):
+        src = config.OUTPUTS_DIR / f"{g['take_id']}.mp4"
+        if not src.exists():
+            raise JobError("the take this clip continues from is missing; re-render it or pick another take")
+        dst = config.WORK_DIR / job.id / f"guide_{i}.mp4"
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        info = await media.probe(src)
+        await stitch_media.extract_range(src, dst, int(g["src_start"]), int(g["frames"]), with_audio=info["has_audio"])
+        out.append({"path": dst, "kind": "video", "frame_idx": int(g["frame_idx"]), "frames": int(g["frames"]),
+                    "audio": bool(info["has_audio"])})
+    return out
+
+
+async def run_clip(mgr: "JobManager", job: Job) -> None:
+    load_builder()
+    x = job.extra
+    mgr.set_progress(job, 0.01, "Uploading references")
+    lists: dict[str, list[dict[str, Any]]] = {"image": [], "video": [], "audio": []}
+    for ref in x.get("refs", []):
+        name = await upload_ref(mgr, ref["upload_id"], ref["ext"])
+        lists[ref["kind"]].append({"file": name, "audio": False})
+    guides = []
+    for i, g in enumerate(await prepare_guides(mgr, job)):
+        try:
+            name = await mgr.comfy.upload_input(g.pop("path"), f"h3s_{job.id}_g{i}.mp4")
+        except ComfyError as e:
+            raise JobError(str(e)) from e
+        guides.append({"file": name, **g})
+    spec = {
+        "brief": job.brief or x.get("brief") or "", "mode": x["mode"], "width": job.width, "height": job.height,
+        "frames": job.frames, "steps": x["steps"], "turbo": bool(x.get("turbo")), "seed": job.seed,
+        "images": lists["image"], "videos": lists["video"], "audios": lists["audio"], "guides": guides,
+        "output_prefix": f"h3studio/{job.id}",
+    }
+    mgr.set_progress(job, 0.02, "Building workflow")
+    api_prompt, outputs = await call_builder("build_clip", spec)
+    tracker = ComfyTracker(mgr, job, api_prompt, outputs)
+    hist = await run_comfy(mgr, job, api_prompt, tracker)
+    files = find_video_outputs(hist.get("outputs") or {}, outputs.get("video"))
+    if not files:
+        raise JobError("ComfyUI finished but produced no video output")
+    mgr.set_progress(job, 0.98, "Saving")
+    dest = config.OUTPUTS_DIR / f"{job.id}.mp4"
+    try:
+        await mgr.comfy.download(files[0], dest)
+    except ComfyError as e:
+        raise JobError(str(e)) from e
+    await finalize_output(mgr, job, dest)
+
+
 # ---------------------------------------------------------------- upscale
 
 WindowFn = Callable[["JobManager", Job, Job, int, int, Path, Path], Awaitable[None]]

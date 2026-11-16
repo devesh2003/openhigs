@@ -1,0 +1,353 @@
+"""Shot planner: scene prompt + duration + tempo + look + subjects -> timed shots.
+
+Two methods share one post-processing pass:
+  * llm: one structured-output call to the local vLLM endpoint;
+  * heuristic: deterministic, no model (the mock dev instance and an explicit fallback).
+Post-processing snaps cuts to frames, enforces the tempo's minimum hold, keeps only known
+framings/movements/subjects, and places every @speaks line verbatim exactly once.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+import time
+from typing import Any
+
+from . import look as looklib
+from .llm import chat_json
+from .models import FPS, LOOK_FIELDS, locked_lines, mentions
+
+PLANNER_VERSION = "1"
+FLOOR_HOLD = 1.2  # OpenH3-IR's minimum shot hold
+MAX_SHOTS_PER_MINUTE = 50
+
+HEURISTIC_LOOK = {"director": "none", "genre": "drama", "era": "contemporary", "tempo": "dynamic",
+                  "cameraBody": "digital", "lens": "spherical", "aperture": "f4", "lighting": "window",
+                  "palette": "teal_orange"}
+FRAMING_CYCLE = ("wide", "medium", "close", "medium_wide", "extreme_close", "medium_close", "full", "insert")
+MOVEMENT_CYCLE = ("push_in", "arc", "truck_right", "static", "pull_out", "follow", "crane_up", "creep_in")
+
+
+class PlanError(ValueError):
+    pass
+
+
+def effective_look(look: dict[str, Any], resolved: dict[str, Any]) -> dict[str, Any]:
+    """'auto' fields take the project's earlier resolution when there is one."""
+    out = dict(look)
+    for f in LOOK_FIELDS:
+        if out.get(f) == "auto" and resolved.get(f):
+            out[f] = resolved[f]
+    return out
+
+
+def plan_hash(scene: dict[str, Any], look: dict[str, Any], subjects: list[dict[str, Any]],
+              audio: dict[str, Any], method: str) -> str:
+    payload = {
+        "v": PLANNER_VERSION, "method": method, "prompt": scene.get("prompt", ""),
+        "duration": round(float(scene["durationS"]), 3), "look": look, "audio": audio,
+        "subjects": [(s["handle"], s["kind"], s.get("descriptor"), s.get("details")) for s in subjects],
+    }
+    return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()[:16]
+
+
+# ---------------------------------------------------------------- prompts
+
+def _schema(handles: list[str], auto_fields: list[str]) -> dict[str, Any]:
+    lib = looklib.library()
+    look_props = {f: {"type": "string", "enum": [o["id"] for o in lib[f]]} for f in auto_fields}
+    subject_enum = {"type": "string", "enum": handles} if handles else {"type": "string"}
+    return {
+        "type": "object",
+        "additionalProperties": False,
+        "required": ["summary", "soundscape", "music", "look", "shots"],
+        "properties": {
+            "summary": {"type": "string"},
+            "soundscape": {"type": "string"},
+            "music": {"type": "string"},
+            "look": {"type": "object", "additionalProperties": False, "required": list(look_props),
+                     "properties": look_props},
+            "shots": {
+                "type": "array", "minItems": 1, "maxItems": 60,
+                "items": {
+                    "type": "object", "additionalProperties": False,
+                    "required": ["startS", "framing", "movement", "subjects", "action", "performance",
+                                 "dialogue", "sound"],
+                    "properties": {
+                        "startS": {"type": "number"},
+                        "framing": {"type": "string", "enum": [o["id"] for o in lib["framing"]]},
+                        "movement": {"type": "string", "enum": [o["id"] for o in lib["movement"]]},
+                        "subjects": {"type": "array", "items": subject_enum},
+                        "action": {"type": "string"},
+                        "performance": {"type": "array", "items": {
+                            "type": "object", "additionalProperties": False,
+                            "required": ["subject", "emotion", "intensity"],
+                            "properties": {"subject": subject_enum,
+                                           "emotion": {"type": "string", "enum": [o["id"] for o in lib["emotion"]]},
+                                           "intensity": {"type": "integer", "enum": [1, 2, 3]}}}},
+                        "dialogue": {"type": "array", "items": {
+                            "type": "object", "additionalProperties": False,
+                            "required": ["speaker", "line", "delivery"],
+                            "properties": {"speaker": subject_enum, "line": {"type": "string"},
+                                           "delivery": {"type": "string"}}}},
+                        "sound": {"type": "string"},
+                    },
+                },
+            },
+        },
+    }
+
+
+SYSTEM = """You are a feature-film director and first AD planning one scene for MiniMax H3, a text-to-video model that renders picture and sound together.
+
+Write a shot list for the scene. Rules:
+- Shots are contiguous: shot 1 starts at 0.0 and each later shot starts where the previous one ends. The last shot ends at the scene duration. Respect the tempo's hold lengths.
+- framing and movement come from the allowed lists only. Vary them shot to shot so the edit has rhythm and every shot shows something new (new side, distance, state or reveal). Never describe camera movement inside `action`; the movement field carries it.
+- action: 2-4 present-tense sentences (about 40-80 words) of concrete visible action, setting, light, texture and motion for that shot. Refer to subjects only as @handle (e.g. "@maya pushes the door open"). Phrase everything positively: describe what is there, never "no X" or "without X".
+- Only the listed subjects exist as recurring characters/products; extras may be described generically. Do not invent brand names, logos or readable text that the scene does not ask for.
+- performance: for people in the shot, an emotion and intensity (1 subtle, 2 clear, 3 strong).
+- dialogue: use ONLY the locked lines given, copied character for character, each exactly once, in order, in the shot where it fits. Never write any other spoken line. If there are no locked lines, every dialogue array is empty.
+- sound: one short clause of synchronized sound for the shot (footsteps, a door, rain), or empty.
+- summary: one sentence saying what the scene shows, using @handles.
+- soundscape: 1-3 sentences of ambience and foley for the whole scene, no music.
+- music: one sentence describing a score that suits the scene, or "N/A" when music is off.
+- look: for each field listed as auto, choose the option that best serves the scene."""
+
+
+def _user_prompt(scene: dict[str, Any], look: dict[str, Any], subjects: list[dict[str, Any]],
+                 audio: dict[str, Any], auto_fields: list[str], context: str) -> str:
+    lib = looklib.library()
+    duration = float(scene["durationS"])
+    tempo = looklib.tempo(look)
+    if tempo is None:
+        tempo_line = "Tempo: choose it (calm 4-6 s holds, dynamic 2-3 s, chaotic 1.2-1.8 s, or a single shot)."
+    elif tempo["id"] == "single":
+        tempo_line = "Tempo: single shot. Write exactly one shot covering the whole scene."
+    else:
+        lo, hi = tempo["typical"]
+        tempo_line = f"Tempo: {tempo['label']}, typical holds {lo:g}-{hi:g} s, never shorter than {tempo['min']:g} s."
+    subj_lines = [f"- @{s['handle']} ({s['kind']}): {s.get('descriptor') or s['handle']}"
+                  + (f"; {s['details']}" if s.get("details") else "") for s in subjects] or ["- none"]
+    fixed = []
+    for f in LOOK_FIELDS:
+        if f in auto_fields:
+            continue
+        opt = looklib.option(f, look.get(f))
+        if opt:
+            fixed.append(f"- {f}: {opt['label']}")
+    lines = locked_lines(scene.get("prompt", ""))
+    locked = [f'- @{ln["speaker"] or "?"}: "{ln["line"]}"' for ln in lines] or ["- none"]
+    director = looklib.director_notes(look)
+    parts = [
+        f"Scene title: {scene.get('title') or 'Untitled'}",
+        f"Scene duration: {duration:.3f} s",
+        f"Scene description:\n{re.sub(r'@speaks[(].*?[)]', '[locked line]', scene.get('prompt') or '', flags=re.S)}",
+        tempo_line,
+        "Subjects:\n" + "\n".join(subj_lines),
+        "Locked dialogue lines (verbatim):\n" + "\n".join(locked),
+        "Look already decided:\n" + ("\n".join(fixed) or "- nothing"),
+        "Look fields to choose (auto): " + (", ".join(auto_fields) or "none"),
+        f"Music: {'off (write N/A)' if audio.get('music') == 'none' else 'on'}"
+        + (f"; direction: {audio['musicNote']}" if audio.get("musicNote") else ""),
+        "Allowed framings: " + ", ".join(o["id"] for o in lib["framing"]),
+        "Allowed movements: " + ", ".join(f"{o['id']} ({o['label']})" for o in lib["movement"]),
+    ]
+    if director:
+        parts.append(f"Director's taste (follow it where the scene leaves room):\n{director}")
+    if context:
+        parts.append(f"Continuity from the previous scene:\n{context}")
+    return "\n\n".join(parts)
+
+
+# ---------------------------------------------------------------- heuristic
+
+def _sentences(text: str) -> list[tuple[str, list[str]]]:
+    """(sentence without locked lines, the locked lines it contained)."""
+    lines: list[str] = []
+
+    def hold(m: re.Match) -> str:
+        lines.append(m.group(1))
+        return f" \u27e6{len(lines) - 1}\u27e7"
+
+    marked = re.sub(r'@speaks[(]"(.*?)"[)]', hold, text or "", flags=re.S)
+    out = []
+    for p in re.split(r"(?<=[.!?])\s+|\n+", marked):
+        found = [lines[int(k)] for k in re.findall(r"\u27e6(\d+)\u27e7", p)]
+        clean = re.sub(r"\s*\u27e6\d+\u27e7", "", p).strip().rstrip(":").strip()
+        if clean or found:
+            out.append((clean or "The moment holds.", found))
+    return out or [("The scene unfolds.", [])]
+
+
+def heuristic_plan(scene: dict[str, Any], look: dict[str, Any], subjects: list[dict[str, Any]],
+                   audio: dict[str, Any], auto_fields: list[str]) -> dict[str, Any]:
+    duration = float(scene["durationS"])
+    resolved = {f: HEURISTIC_LOOK[f] for f in auto_fields}
+    tempo = looklib.tempo({**look, **resolved}) or looklib.option("tempo", "dynamic")
+    if tempo["id"] == "single":
+        n = 1
+    else:
+        hold = sum(tempo["typical"]) / 2
+        n = max(1, round(duration / hold))
+    sents = _sentences(scene.get("prompt", ""))
+    n = min(n, len(sents))  # one shot per written beat; never repeat a sentence to fill time
+    known = [s["handle"] for s in subjects]
+    shots = []
+    for i in range(n):
+        action, said = sents[i % len(sents)]
+        in_shot = [h for h in mentions(action) if h in known] or known[:1]
+        shots.append({
+            "startS": duration * i / n, "framing": FRAMING_CYCLE[i % len(FRAMING_CYCLE)],
+            "movement": MOVEMENT_CYCLE[i % len(MOVEMENT_CYCLE)], "subjects": in_shot, "action": action,
+            "performance": [], "sound": "",
+            "dialogue": [{"speaker": in_shot[0] if in_shot else "", "line": ln, "delivery": ""}
+                         for ln in said] if i < len(sents) else [],
+        })
+    return {
+        "summary": sents[0][0],
+        "soundscape": "Natural ambience of the setting with subtle room tone and close foley.",
+        "music": "N/A" if audio.get("music") == "none" else "A restrained cinematic score that builds gently.",
+        "look": resolved, "shots": shots,
+    }
+
+
+# ---------------------------------------------------------------- post-processing
+
+def _snap(t: float) -> float:
+    return round(round(t * FPS) / FPS, 4)
+
+
+def normalize(raw: dict[str, Any], scene: dict[str, Any], look: dict[str, Any],
+              subjects: list[dict[str, Any]], auto_fields: list[str]) -> dict[str, Any]:
+    duration = float(scene["durationS"])
+    known = {s["handle"] for s in subjects}
+    characters = [s["handle"] for s in subjects if s["kind"] == "character"]
+    lib = looklib.library()
+    framings = {o["id"] for o in lib["framing"]}
+    movements = {o["id"] for o in lib["movement"]}
+    emotions = {o["id"] for o in lib["emotion"]}
+    warnings: list[str] = []
+
+    resolved = {}
+    for f in auto_fields:
+        v = (raw.get("look") or {}).get(f)
+        resolved[f] = v if v in {o["id"] for o in lib.get(f, [])} else HEURISTIC_LOOK[f]
+    tempo = looklib.tempo({**look, **resolved})
+    min_hold = max(FLOOR_HOLD, float(tempo["min"])) if tempo and tempo["id"] != "single" else FLOOR_HOLD
+    if min_hold > duration:
+        min_hold = duration
+
+    items = [s for s in (raw.get("shots") or []) if isinstance(s, dict)]
+    if tempo and tempo["id"] == "single":
+        items = items[:1]
+    items.sort(key=lambda s: float(s.get("startS") or 0))
+    shots: list[dict[str, Any]] = []
+    for s in items:
+        start = 0.0 if not shots else _snap(max(0.0, float(s.get("startS") or 0)))
+        if shots and (start - shots[-1]["startS"] < min_hold - 1e-6 or duration - start < min_hold - 1e-6):
+            # too short to hold: fold its action into the previous shot rather than drop it
+            prev = shots[-1]
+            extra = str(s.get("action") or "").strip()
+            if extra and extra not in prev["action"]:
+                prev["action"] = f"{prev['action']} {extra}".strip()
+            prev["dialogue"] += [d for d in s.get("dialogue") or [] if isinstance(d, dict)]
+            continue
+        subs = [h.lower().lstrip("@") for h in s.get("subjects") or [] if isinstance(h, str)]
+        action = str(s.get("action") or "").strip() or "The scene continues."
+        subs = list(dict.fromkeys([h for h in subs if h in known] + [h for h in mentions(action) if h in known]))
+        perf = []
+        for p in s.get("performance") or []:
+            if not isinstance(p, dict):
+                continue
+            h = str(p.get("subject") or "").lower().lstrip("@")
+            if h in known and p.get("emotion") in emotions:
+                perf.append({"subject": h, "emotion": p["emotion"], "intensity": max(1, min(3, int(p.get("intensity") or 2)))})
+        shots.append({
+            "idx": len(shots), "startS": start,
+            "framing": s.get("framing") if s.get("framing") in framings else "medium",
+            "movement": s.get("movement") if s.get("movement") in movements else "static",
+            "camera": None, "subjects": subs, "action": action, "performance": perf,
+            "dialogue": [d for d in s.get("dialogue") or [] if isinstance(d, dict)],
+            "sound": str(s.get("sound") or "").strip(),
+        })
+    if not shots:
+        raise PlanError("The planner returned no usable shots.")
+    if len(shots) > max(1, int(duration / 60 * MAX_SHOTS_PER_MINUTE) + 1):
+        warnings.append("The plan has an unusually high cut count for its length.")
+
+    _place_dialogue(shots, scene.get("prompt", ""), known, characters, warnings)
+    for s in shots:
+        s["idx"] = shots.index(s)
+    return {
+        "shots": shots,
+        "summary": str(raw.get("summary") or "").strip(),
+        "soundscape": str(raw.get("soundscape") or "").strip(),
+        "music": str(raw.get("music") or "").strip(),
+        "resolvedLook": resolved,
+        "tempo": (tempo or {}).get("id", "auto"),
+        "warnings": warnings,
+    }
+
+
+def _place_dialogue(shots: list[dict[str, Any]], prompt: str, known: set[str], characters: list[str],
+                    warnings: list[str]) -> None:
+    """Every locked line exactly once, verbatim; anything else the model wrote is dropped."""
+    locked = locked_lines(prompt)
+    remaining = [dict(ln) for ln in locked]
+    proposed = [(i, d) for i, s in enumerate(shots) for d in s["dialogue"]]
+    for s in shots:
+        s["dialogue"] = []
+    invented = 0
+    placed: list[tuple[int, dict[str, Any]]] = []
+    for i, d in proposed:
+        line = str(d.get("line") or "")
+        match = next((ln for ln in remaining if ln["line"] == line or ln["line"].strip() == line.strip()), None)
+        if match is None:
+            invented += 1
+            continue
+        remaining.remove(match)
+        placed.append((i, match | {"delivery": str(d.get("delivery") or "").strip(),
+                                    "proposedSpeaker": str(d.get("speaker") or "").lower().lstrip("@")}))
+    if invented:
+        warnings.append(f"Dropped {invented} spoken line(s) the planner wrote that are not locked lines.")
+    # Lines the model left out go to the shot whose subjects include the speaker, else spread in order.
+    for k, ln in enumerate(remaining):
+        idx = next((i for i, s in enumerate(shots) if ln["speaker"] and ln["speaker"] in s["subjects"]), None)
+        if idx is None:
+            idx = min(len(shots) - 1, round(k * len(shots) / max(1, len(remaining))))
+        placed.append((idx, ln | {"delivery": "", "proposedSpeaker": ""}))
+    order = {ln["line"]: n for n, ln in enumerate(locked)}
+    placed.sort(key=lambda p: (order.get(p[1]["line"], 0)))
+    for i, ln in placed:
+        speaker = ln["speaker"] if ln["speaker"] in known else (
+            ln["proposedSpeaker"] if ln["proposedSpeaker"] in known else (characters[0] if characters else None))
+        shot = shots[i]
+        shot["dialogue"].append({"speaker": speaker, "line": ln["line"], "delivery": ln["delivery"]})
+        if speaker and speaker not in shot["subjects"]:
+            shot["subjects"].append(speaker)
+
+
+# ---------------------------------------------------------------- entry point
+
+async def plan_scene(scene: dict[str, Any], look: dict[str, Any], subjects: list[dict[str, Any]],
+                     audio: dict[str, Any], method: str, context: str = "") -> dict[str, Any]:
+    """`look` is the scene's effective look with earlier project resolutions already applied."""
+    if float(scene.get("durationS") or 0) <= 0:
+        raise PlanError("Set a scene duration first.")
+    if not (scene.get("prompt") or "").strip():
+        raise PlanError("Write a scene prompt first.")
+    used = set(mentions(scene.get("prompt", "")))
+    relevant = [s for s in subjects if s["handle"] in used or s.get("pinned")] or subjects
+    auto_fields = [f for f in LOOK_FIELDS if look.get(f) == "auto"]
+    if method == "llm":
+        raw = await chat_json(SYSTEM, _user_prompt(scene, look, relevant, audio, auto_fields, context),
+                              _schema([s["handle"] for s in relevant], auto_fields), name="shot_plan")
+    else:
+        raw = heuristic_plan(scene, look, relevant, audio, auto_fields)
+    out = normalize(raw, scene, look, relevant, auto_fields)
+    if audio.get("music") == "none":
+        out["music"] = "N/A"
+    out["method"] = method
+    out["at"] = time.time()
+    return out

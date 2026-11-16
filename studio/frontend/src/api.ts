@@ -142,6 +142,10 @@ export interface Job {
   finished_at: string | null
   elapsed_s: number | null
   upscales: UpscaleEntry[]
+  /** `"studio"` for cinematic studio takes (and their masters); absent for generator jobs. */
+  scope?: string
+  clip_id?: string
+  take?: number
 }
 
 export interface Health {
@@ -151,7 +155,7 @@ export interface Health {
   gpu: boolean
 }
 
-export type WsMessage = { type: 'job'; job: Job }
+export type WsMessage = { type: 'job'; job: Job } | { type: 'studio'; project_id: string; scene_id?: string }
 
 export class ApiError extends Error {
   status: number
@@ -361,6 +365,7 @@ function subscribeWs(onMessage: (msg: WsMessage) => void, onStatus: (connected: 
       try {
         const msg = JSON.parse(String(ev.data)) as WsMessage
         if (msg && msg.type === 'job' && msg.job) onMessage(msg)
+        else if (msg && msg.type === 'studio' && typeof msg.project_id === 'string') onMessage(msg)
       } catch {
         /* ignore malformed frames */
       }

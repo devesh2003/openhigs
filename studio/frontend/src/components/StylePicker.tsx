@@ -73,7 +73,7 @@ export function StylePicker({ value, options, disabled, onChange }: Props) {
         }
       }}
       className={cn(
-        'inline-flex h-7 max-w-[188px] items-center gap-1 rounded-lg border px-2 text-[12px] font-medium transition',
+        'inline-flex h-7 max-w-[188px] items-center gap-1 rounded-lg border px-2 text-[12px] font-medium transition touch:h-10 touch:px-2.5',
         disabled
           ? 'cursor-not-allowed border-white/[0.05] bg-transparent text-white/25'
           : open
@@ -120,7 +120,7 @@ export function StylePicker({ value, options, disabled, onChange }: Props) {
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={() => choose(i)}
                 className={cn(
-                  'flex cursor-pointer items-start gap-2 rounded-lg px-2.5 py-2 transition-colors',
+                  'flex cursor-pointer items-start gap-2 rounded-lg px-2.5 py-2 transition-colors touch:py-3',
                   i === active ? 'bg-white/[0.08]' : 'bg-transparent',
                 )}
               >

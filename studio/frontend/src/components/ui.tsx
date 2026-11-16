@@ -142,7 +142,7 @@ export function Switch({
       aria-label={label}
       onClick={() => onChange(!checked)}
       className={cn(
-        'relative inline-flex h-[22px] w-[38px] shrink-0 items-center rounded-full border transition-colors duration-200',
+        'relative inline-flex h-[22px] w-[38px] shrink-0 items-center rounded-full border transition-colors duration-200 touch:before:absolute touch:before:-inset-x-1 touch:before:-inset-y-2.5',
         checked ? 'border-accent/60 bg-accent' : 'border-white/10 bg-white/[0.08] hover:bg-white/[0.12]',
       )}
     >
@@ -188,7 +188,7 @@ export function Segmented<T extends string | number>({
             title={o.title}
             onClick={() => onChange(o.value)}
             className={cn(
-              'flex-1 rounded-lg font-medium transition-all duration-150',
+              'flex-1 rounded-lg font-medium transition-all duration-150 touch:h-auto touch:min-h-10 touch:py-1 touch:leading-tight',
               size === 'sm' ? 'h-7 px-2 text-[12px]' : 'h-8 px-2.5 text-[13px]',
               active ? 'bg-white/[0.11] text-white shadow-sm shadow-black/40' : 'text-white/45 hover:bg-white/[0.04] hover:text-white/80',
             )}
@@ -265,7 +265,7 @@ export function IconButton({
       disabled={disabled}
       onClick={onClick}
       className={cn(
-        'inline-flex size-8 items-center justify-center rounded-lg border transition duration-150 disabled:cursor-not-allowed disabled:opacity-40',
+        'inline-flex size-8 items-center justify-center rounded-lg border transition duration-150 disabled:cursor-not-allowed disabled:opacity-40 touch:size-10',
         active
           ? 'border-accent/40 bg-accent/15 text-accent'
           : 'border-white/[0.08] bg-black/40 text-white/75 backdrop-blur hover:border-white/20 hover:bg-white/10 hover:text-white',

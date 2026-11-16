@@ -3,7 +3,7 @@ import { Check, ChevronDown, ChevronLeft, ChevronRight, Copy, Download, SlidersH
 import { styleOptions, type Config, type Resolution } from '../api'
 import type { ClientJob } from '../hooks/useJobs'
 import { activeUpscales, downloadName, elapsedFor, pickVersion, playableVersions } from '../lib/jobs'
-import { cn, copyText, formatElapsed, formatSeconds, resLabel } from '../lib/utils'
+import { cn, copyText, formatElapsed, formatSeconds, jobRatio, resLabel } from '../lib/utils'
 import { DeleteButton, UpscaleMenu, VersionToggle } from './JobControls'
 import type { JobHandlers } from './JobCard'
 
@@ -28,7 +28,7 @@ function CopyButton({ text, label }: { text: string; label: string }) {
         }
       }}
       aria-label={label}
-      className="inline-flex h-6 items-center gap-1 rounded-md px-1.5 text-[11px] font-medium text-white/45 transition hover:bg-white/[0.07] hover:text-white"
+      className="inline-flex h-6 items-center gap-1 rounded-md px-1.5 text-[11px] font-medium text-white/45 transition hover:bg-white/[0.07] hover:text-white touch:h-8 touch:px-2"
     >
       {copied ? <Check className="size-3 text-accent" /> : <Copy className="size-3" />}
       {copied ? 'Copied' : 'Copy'}
@@ -102,16 +102,17 @@ export function JobModal({ job, config, version, onClose, onPrev, onNext, onDele
   const created = new Date(job.created_at)
 
   return (
-    <div className="fixed inset-0 z-[80] flex items-center justify-center p-3 sm:p-6" role="presentation">
+    <div className="fixed inset-0 z-[80] flex items-center justify-center p-3 sm:p-6 sheet:bottom-(--footer-h) sheet:p-0!" role="presentation">
       <div className="animate-fade-in absolute inset-0 bg-black/80 backdrop-blur-md" onClick={onClose} />
       <div
         ref={dialogRef}
         role="dialog"
         aria-modal="true"
         aria-label="Video details"
-        className="animate-pop-in relative flex max-h-full w-full max-w-[1400px] flex-col overflow-hidden rounded-3xl border border-white/10 bg-[#0f0f11] shadow-2xl shadow-black lg:h-[min(860px,100%)] lg:flex-row"
+        className="animate-pop-in relative flex max-h-full w-full max-w-[1400px] flex-col overflow-hidden rounded-3xl border border-white/10 bg-[#0f0f11] shadow-2xl shadow-black lg:h-[min(860px,100%)] lg:flex-row sheet:h-full! sheet:rounded-none! sheet:border-0! sheet:pt-[env(safe-area-inset-top)] sheet:pr-[env(safe-area-inset-right)] sheet:pl-[env(safe-area-inset-left)]"
+        style={{ ['--ratio' as string]: jobRatio(job, config) }}
       >
-        <div className="group/player relative flex min-h-[240px] flex-1 items-center justify-center bg-black">
+        <div className="group/player relative flex min-h-[240px] flex-1 items-center justify-center bg-black max-lg:aspect-(--ratio) max-lg:max-h-[50dvh] max-lg:min-h-0 max-lg:flex-none">
           {current?.url ? (
             <video
               key={current.url}
@@ -121,7 +122,7 @@ export function JobModal({ job, config, version, onClose, onPrev, onNext, onDele
               autoPlay
               loop
               playsInline
-              className="max-h-[60vh] size-full object-contain lg:max-h-none"
+              className="size-full object-contain"
             />
           ) : (
             <div className="text-[13px] text-white/40">Video unavailable</div>
@@ -131,7 +132,7 @@ export function JobModal({ job, config, version, onClose, onPrev, onNext, onDele
               type="button"
               onClick={onPrev}
               aria-label="Previous video"
-              className="absolute top-1/2 left-3 flex size-10 -translate-y-1/2 items-center justify-center rounded-full border border-white/10 bg-black/50 text-white/70 opacity-0 backdrop-blur transition group-hover/player:opacity-100 hover:bg-white/15 hover:text-white focus-visible:opacity-100"
+              className="absolute top-1/2 left-3 flex size-10 -translate-y-1/2 items-center justify-center rounded-full border border-white/10 bg-black/50 text-white/70 opacity-0 backdrop-blur transition group-hover/player:opacity-100 hover:bg-white/15 hover:text-white focus-visible:opacity-100 touch:left-2 touch:opacity-100"
             >
               <ChevronLeft className="size-5" />
             </button>
@@ -141,15 +142,15 @@ export function JobModal({ job, config, version, onClose, onPrev, onNext, onDele
               type="button"
               onClick={onNext}
               aria-label="Next video"
-              className="absolute top-1/2 right-3 flex size-10 -translate-y-1/2 items-center justify-center rounded-full border border-white/10 bg-black/50 text-white/70 opacity-0 backdrop-blur transition group-hover/player:opacity-100 hover:bg-white/15 hover:text-white focus-visible:opacity-100"
+              className="absolute top-1/2 right-3 flex size-10 -translate-y-1/2 items-center justify-center rounded-full border border-white/10 bg-black/50 text-white/70 opacity-0 backdrop-blur transition group-hover/player:opacity-100 hover:bg-white/15 hover:text-white focus-visible:opacity-100 touch:right-2 touch:opacity-100"
             >
               <ChevronRight className="size-5" />
             </button>
           )}
         </div>
 
-        <aside className="scroll-thin flex w-full shrink-0 flex-col overflow-y-auto border-t border-white/[0.06] lg:w-[380px] lg:border-t-0 lg:border-l">
-          <div className="sticky top-0 z-10 flex items-center justify-between gap-2 border-b border-white/[0.06] bg-[#0f0f11]/95 px-5 py-3.5 backdrop-blur">
+        <aside className="scroll-thin flex w-full shrink-0 flex-col overflow-y-auto overscroll-contain border-t border-white/[0.06] max-lg:min-h-0 max-lg:flex-auto max-lg:shrink lg:w-[380px] lg:border-t-0 lg:border-l">
+          <div className="sticky top-0 z-10 flex items-center justify-between gap-2 border-b border-white/[0.06] bg-[#0f0f11]/95 px-5 py-3.5 backdrop-blur max-sm:px-4 max-sm:py-2.5">
             <div className="min-w-0">
               <div className="text-[13px] font-semibold text-white/90">Generation</div>
               <div className="text-[11px] text-white/35">
@@ -161,13 +162,13 @@ export function JobModal({ job, config, version, onClose, onPrev, onNext, onDele
               type="button"
               onClick={onClose}
               aria-label="Close"
-              className="flex size-8 items-center justify-center rounded-lg text-white/50 transition hover:bg-white/10 hover:text-white"
+              className="flex size-8 items-center justify-center rounded-lg text-white/50 transition hover:bg-white/10 hover:text-white touch:size-10 touch:bg-white/[0.06] touch:text-white/80"
             >
               <X className="size-4" />
             </button>
           </div>
 
-          <div className="space-y-5 px-5 py-5">
+          <div className="space-y-5 px-5 py-5 max-sm:px-4 max-sm:py-4">
             {(versions.length > 1 || upscaling.length > 0) && current && (
               <div className="flex flex-wrap items-center gap-2">
                 {versions.length > 1 && (
@@ -181,29 +182,37 @@ export function JobModal({ job, config, version, onClose, onPrev, onNext, onDele
               </div>
             )}
 
-            <div className="flex flex-wrap gap-2">
+            <div className="flex flex-wrap gap-2 max-sm:grid max-sm:grid-cols-2 max-sm:*:justify-center">
               {current?.url && (
                 <a
                   href={current.url}
                   download={downloadName(job, current.resolution, current.url)}
-                  className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-accent px-3.5 text-[13px] font-semibold text-accent-ink transition hover:bg-accent-hover"
+                  className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-accent px-3.5 text-[13px] font-semibold text-accent-ink transition hover:bg-accent-hover touch:h-11"
                 >
                   <Download className="size-3.5" /> Download {resLabel(current.resolution)}
                 </a>
               )}
-              <UpscaleMenu job={job} resolutions={config.upscale_resolutions} onUpscale={onUpscale} variant="button" align="left" />
+              <UpscaleMenu
+                job={job}
+                resolutions={config.upscale_resolutions}
+                onUpscale={onUpscale}
+                variant="button"
+                align="left"
+                className="touch:h-11 max-sm:w-full"
+              />
               <button
                 type="button"
                 onClick={() => {
                   onReuse(job)
                   onClose()
                 }}
-                className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-white/10 bg-white/[0.05] px-3 text-[13px] font-medium text-white/85 transition hover:bg-white/10"
+                className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-white/10 bg-white/[0.05] px-3 text-[13px] font-medium text-white/85 transition hover:bg-white/10 touch:h-11"
               >
                 <SlidersHorizontal className="size-3.5" /> Reuse
               </button>
               <DeleteButton
                 variant="button"
+                className="touch:h-11"
                 onConfirm={() => {
                   onDelete(job)
                   onClose()

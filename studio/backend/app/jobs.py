@@ -279,6 +279,9 @@ class JobManager:
         self.analyst: Any = None
         self.jobs: dict[str, Job] = {}
         self.queue: list[str] = []
+        # Called with a job after it reaches a terminal state (done, error, cancelled).
+        self.listeners: list[Callable[[Job], None]] = []
+        self.loaded_checkpoint: str | None = None
         self.current: str | None = None
         self.current_task: asyncio.Task | None = None
         self._wake = asyncio.Event()
@@ -312,11 +315,32 @@ class JobManager:
             self._worker.cancel()
             await asyncio.wait({self._worker}, timeout=5)
 
+    # scheduling
+    @staticmethod
+    def priority(job: Job) -> int:
+        """0 = interactive (generator), 1 = studio batch renders."""
+        return int((job.extra or {}).get("priority") or 0)
+
+    def ordered_queue(self) -> list[str]:
+        """Interactive jobs first, FIFO. Within studio batches, jobs for the checkpoint already in
+        VRAM go first so a switch (tens of GB) happens once per batch rather than once per clip."""
+        order = {jid: i for i, jid in enumerate(self.queue)}
+
+        def key(jid: str) -> tuple[int, int, int]:
+            job = self.jobs.get(jid)
+            if job is None:
+                return (9, 0, order[jid])
+            pri = self.priority(job)
+            switch = 0 if pri == 0 or (job.extra or {}).get("checkpoint") in (None, self.loaded_checkpoint) else 1
+            return (pri, switch, order[jid])
+
+        return sorted(self.queue, key=key)
+
     # serialization
     def queue_position(self, job: Job) -> int:
         if job.status != "queued" or job.id not in self.queue:
             return 0
-        return self.queue.index(job.id) + (1 if self.current else 0)
+        return self.ordered_queue().index(job.id) + (1 if self.current else 0)
 
     def children(self, job: Job) -> list[Job]:
         return sorted((j for j in self.jobs.values() if j.parent_id == job.id), key=lambda j: j.created_at)
@@ -338,8 +362,16 @@ class JobManager:
                 {"resolution": c.resolution, "job_id": c.id, "status": c.status,
                  "progress": round(c.progress, 4), "video_url": c.video_url}
                 for c in self.children(job)
-            ] if job.kind == "draft" else [],
+            ] if job.kind in ("draft", "clip") else [],
+            **self._studio_fields(job),
         }
+
+    @staticmethod
+    def _studio_fields(job: Job) -> dict[str, Any]:
+        x = job.extra or {}
+        if x.get("scope") != "studio":
+            return {}
+        return {"scope": "studio", "clip_id": x.get("clip_id"), "take": x.get("take")}
 
     def _render(self, job_id: str) -> dict[str, Any] | None:
         job = self.jobs.get(job_id)
@@ -372,6 +404,16 @@ class JobManager:
         for jid in self.queue:
             self.bus.notify(jid, force=True)
 
+    def enqueue(self, job: Job) -> None:
+        self._enqueue(job)
+
+    def _notify_listeners(self, job: Job) -> None:
+        for fn in list(self.listeners):
+            try:
+                fn(job)
+            except Exception:
+                log.exception("job listener failed for %s", job.id)
+
     def _enqueue(self, job: Job) -> None:
         self.jobs[job.id] = job
         self.queue.append(job.id)
@@ -402,8 +444,8 @@ class JobManager:
     def create_upscale(self, parent: Job, resolution: str) -> Job:
         if resolution not in config.UPSCALE_RESOLUTIONS:
             raise ValidationError(f"Resolution must be one of {config.UPSCALE_RESOLUTIONS}.")
-        if parent.kind != "draft":
-            raise ValidationError("Only drafts can be upscaled.")
+        if parent.kind not in ("draft", "clip"):
+            raise ValidationError("Only drafts and studio takes can be upscaled.")
         if parent.status != "done":
             raise ValidationError("The draft must finish before it can be upscaled.")
         for c in self.children(parent):
@@ -418,6 +460,9 @@ class JobManager:
             duration_s=parent.duration_s, resolution=resolution,
             extra={"aspect": aspect, "target": [tw, th]},
         )
+        if (parent.extra or {}).get("scope") == "studio":
+            job.extra.update({"scope": "studio", "priority": 1, "checkpoint": "ic",
+                              "clip_id": parent.extra.get("clip_id")})
         self._enqueue(job)
         log.info("queued upscale %s of %s to %s", job.id, parent.id, resolution)
         return job
@@ -428,6 +473,7 @@ class JobManager:
                 self.queue.remove(job.id)
             self.update(job, status="cancelled", stage="Cancelled", finished_at=time.time())
             self._notify_queued()
+            self._notify_listeners(job)
             log.info("cancelled queued job %s", job.id)
         elif job.status == "running":
             job.cancel_requested = True
@@ -473,10 +519,23 @@ class JobManager:
                 except asyncio.TimeoutError:
                     pass
                 continue
-            jid = self.queue.pop(0)
+            jid = self.ordered_queue()[0]
+            head = self.jobs.get(jid)
+            if head and config.YIELD_TO_URL and self.priority(head) >= 1 and await self._other_studio_busy():
+                if head.stage != "Waiting for the main studio's queue":
+                    self.update(head, stage="Waiting for the main studio's queue")
+                self._wake.clear()
+                try:
+                    await asyncio.wait_for(self._wake.wait(), 10.0)
+                except asyncio.TimeoutError:
+                    pass
+                continue
+            self.queue.remove(jid)
             job = self.jobs.get(jid)
             if not job or job.status != "queued":
                 continue
+            if (job.extra or {}).get("checkpoint"):
+                self.loaded_checkpoint = job.extra["checkpoint"]
             self.current = jid
             self.update(job, status="running", started_at=time.time(), stage="Starting", progress=0.0)
             self._notify_queued()
@@ -494,6 +553,27 @@ class JobManager:
                 self.current_task = None
             self._finish(job, task)
             self._notify_queued()
+            self._notify_listeners(job)
+
+    async def _other_studio_busy(self) -> bool:
+        """Counts only: whether the other studio has any queued or running job (incl. upscales)."""
+        import httpx
+
+        try:
+            async with httpx.AsyncClient(timeout=5.0) as client:
+                r = await client.get(f"{config.YIELD_TO_URL}/api/queue")
+                if r.status_code == 200:
+                    q = r.json()
+                    return bool(q.get("queued") or q.get("running"))
+                r = await client.get(f"{config.YIELD_TO_URL}/api/jobs")
+            jobs = r.json().get("jobs", []) if r.status_code == 200 else None
+        except Exception:
+            jobs = None
+        if jobs is None:
+            return True  # cannot tell: stay out of the way
+        active = ("queued", "running")
+        return any(j.get("status") in active or any(u.get("status") in active for u in j.get("upscales") or [])
+                   for j in jobs)
 
     def _finish(self, job: Job, task: asyncio.Task) -> None:
         now = time.time()
@@ -529,6 +609,11 @@ class JobManager:
                     await mock.run_draft(self, job)
                 else:
                     await pipeline.run_draft(self, job)
+            elif job.kind == "clip":
+                if config.MOCK:
+                    await mock.run_clip(self, job)
+                else:
+                    await pipeline.run_clip(self, job)
             else:
                 window_fn = mock.upscale_window if config.MOCK else pipeline.comfy_upscale_window
                 await pipeline.run_upscale(self, job, window_fn)

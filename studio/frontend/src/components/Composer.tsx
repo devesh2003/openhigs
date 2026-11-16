@@ -55,7 +55,7 @@ export function Composer({ config, composer, health, submitting, onGenerate, onC
         if (!disabled) onGenerate()
       }}
     >
-      <div className="flex-1 space-y-6 px-5 pt-5 pb-6">
+      <div className="flex-1 space-y-6 px-5 pt-5 pb-6 max-sm:px-4">
         <section>
           <div className="relative mb-2 flex flex-wrap items-center gap-x-1.5 gap-y-1.5">
             <label htmlFor="prompt" className="mr-auto text-[12px] font-medium tracking-wide text-white/55">
@@ -91,7 +91,18 @@ export function Composer({ config, composer, health, submitting, onGenerate, onC
         </section>
 
         <section>
-          <Label hint={state.references.length ? 'Click a name to rename' : undefined}>References</Label>
+          <Label
+            hint={
+              state.references.length ? (
+                <>
+                  <span className="touch:hidden">Click</span>
+                  <span className="hidden touch:inline">Tap</span> a name to rename
+                </>
+              ) : undefined
+            }
+          >
+            References
+          </Label>
           <ReferencesTray
             items={state.references}
             config={config}
@@ -178,18 +189,21 @@ export function Composer({ config, composer, health, submitting, onGenerate, onC
         </Collapsible>
       </div>
 
-      <div className="sticky bottom-7 z-10 border-t lg:bottom-0 border-white/[0.06] bg-panel/90 px-5 pt-3 pb-4 backdrop-blur-xl">
+      <div className="sticky bottom-(--footer-h) z-10 border-t border-white/[0.06] bg-panel/90 px-5 pt-3 pb-4 backdrop-blur-xl max-sm:px-4 max-sm:pt-2.5 max-sm:pb-3 lg:bottom-0">
         {(gpuDown || offline) && (
           <div
             className={cn(
-              'mb-3 flex items-start gap-2 rounded-xl border px-3 py-2 text-[11.5px] leading-snug',
+              'mb-3 flex items-start gap-2 rounded-xl border px-3 py-2 text-[11.5px] leading-snug max-sm:mb-2 max-sm:py-1.5',
               offline ? 'border-rose-400/20 bg-rose-400/[0.06] text-rose-200/90' : 'border-amber-400/20 bg-amber-400/[0.06] text-amber-200/90',
             )}
           >
             <Info className="mt-px size-3.5 shrink-0" />
-            {offline
-              ? 'Backend unreachable. Generations will fail until it is back online.'
-              : 'GPU unavailable right now — new jobs will wait in the queue until it is back.'}
+            <span className="sm:hidden">{offline ? 'Backend unreachable — generations will fail.' : 'GPU unavailable — new jobs will queue.'}</span>
+            <span className="max-sm:hidden">
+              {offline
+                ? 'Backend unreachable. Generations will fail until it is back online.'
+                : 'GPU unavailable right now — new jobs will wait in the queue until it is back.'}
+            </span>
           </div>
         )}
         <button
@@ -221,7 +235,7 @@ export function Composer({ config, composer, health, submitting, onGenerate, onC
             </span>
           )}
         </button>
-        <div className="mt-2 flex items-center justify-center gap-1 text-[10.5px] text-white/25">
+        <div className="mt-2 flex items-center justify-center gap-1 text-[10.5px] text-white/25 touch:hidden">
           {emptyPrompt ? (
             'Write a prompt to start'
           ) : (

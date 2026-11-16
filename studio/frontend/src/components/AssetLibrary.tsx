@@ -21,7 +21,20 @@ import { DeleteButton } from './JobControls'
 import { ProgressRing, Waveform } from './ReferencesTray'
 import { CheckMark, Segmented, useModal } from './ui'
 
-export type LibraryRequest = { mode: 'browse' } | { mode: 'pick'; target: 'references' | 'start' | 'end' }
+/** Pick request from the cinematic studio; the picked assets go to `onPick` instead of the composer. */
+export interface StudioPickRequest {
+  mode: 'pick'
+  target: 'studio'
+  title: string
+  kinds: UploadKind[]
+  multiple: boolean
+  /** Upload ids already in use (shown as attached, not selectable). */
+  exclude?: string[]
+  confirmLabel?: string
+  onPick: (assets: Asset[]) => void
+}
+
+export type LibraryRequest = { mode: 'browse' } | { mode: 'pick'; target: 'references' | 'start' | 'end' } | StudioPickRequest
 
 type Filter = 'all' | UploadKind
 type Notify = (message: string, tone?: 'info' | 'success' | 'error') => void
@@ -139,7 +152,7 @@ function AssetName({ asset, onRenamed, notify }: { asset: Asset; onRenamed: (a: 
             setEditing(false)
           }
         }}
-        className="h-6 w-full min-w-0 rounded-md bg-white/[0.08] px-1.5 text-[12.5px] font-medium text-white outline-none ring-1 ring-accent/50"
+        className="h-6 w-full min-w-0 rounded-md bg-white/[0.08] px-1.5 text-[12.5px] font-medium text-white outline-none ring-1 ring-accent/50 touch:h-8"
       />
     )
   }
@@ -149,13 +162,13 @@ function AssetName({ asset, onRenamed, notify }: { asset: Asset; onRenamed: (a: 
       onClick={() => setEditing(true)}
       title="Rename"
       aria-label={`Rename ${asset.name}`}
-      className="group/name flex h-6 w-full min-w-0 items-center gap-1 rounded-md px-1.5 text-left text-[12.5px] font-medium text-white/80 transition hover:bg-white/[0.05] hover:text-white"
+      className="group/name flex h-6 w-full min-w-0 items-center gap-1 rounded-md px-1.5 text-left text-[12.5px] font-medium text-white/80 transition hover:bg-white/[0.05] hover:text-white touch:h-8"
     >
       <span className="truncate">{asset.name}</span>
       {saving ? (
         <Loader2 className="size-3 shrink-0 animate-spin text-white/40" />
       ) : (
-        <Pencil className="size-3 shrink-0 text-white/0 transition group-hover/name:text-white/40 group-focus-visible/name:text-white/40" />
+        <Pencil className="size-3 shrink-0 text-white/0 transition group-hover/name:text-white/40 group-focus-visible/name:text-white/40 touch:text-white/35" />
       )}
     </button>
   )
@@ -267,14 +280,14 @@ function AssetCard({
           </span>
         )}
 
-        <div className="absolute top-2 right-2 flex items-center gap-1 opacity-0 transition duration-150 group-focus-within/asset:opacity-100 group-hover/asset:opacity-100">
+        <div className="absolute top-2 right-2 flex items-center gap-1 opacity-0 transition duration-150 group-focus-within/asset:opacity-100 group-hover/asset:opacity-100 touch:top-1.5 touch:right-1.5 touch:opacity-100">
           {!picking && canAttach && (
             <button
               type="button"
               onClick={onAttach}
               aria-label={`Attach ${asset.name} as a reference`}
               title="Attach as reference"
-              className="inline-flex h-8 items-center gap-1 rounded-lg border border-white/[0.08] bg-black/50 px-2 text-[12px] font-medium text-white/85 backdrop-blur transition hover:border-accent/40 hover:bg-accent/15 hover:text-accent"
+              className="inline-flex h-8 items-center gap-1 rounded-lg border border-white/[0.08] bg-black/50 px-2 text-[12px] font-medium text-white/85 backdrop-blur transition hover:border-accent/40 hover:bg-accent/15 hover:text-accent touch:size-10 touch:justify-center touch:px-0"
             >
               <Plus className="size-3.5" />
             </button>
@@ -285,12 +298,12 @@ function AssetCard({
               onClick={onClip}
               aria-label={`Clip ${asset.name}`}
               title="Clip"
-              className="inline-flex size-8 items-center justify-center rounded-lg border border-white/[0.08] bg-black/50 text-white/85 backdrop-blur transition hover:border-white/20 hover:bg-white/10 hover:text-white"
+              className="inline-flex size-8 items-center justify-center rounded-lg border border-white/[0.08] bg-black/50 text-white/85 backdrop-blur transition hover:border-white/20 hover:bg-white/10 hover:text-white touch:size-10"
             >
               <Scissors className="size-3.5" />
             </button>
           )}
-          <DeleteButton onConfirm={onDelete} />
+          <DeleteButton onConfirm={onDelete} className="touch:h-10 touch:min-w-10" />
         </div>
 
         {error && (
@@ -341,8 +354,13 @@ export function AssetLibrary({ request, library, remaining, attachedIds, notify,
   const dialogRef = useModal<HTMLDivElement>(onClose)
   const inputRef = useRef<HTMLInputElement>(null)
   const picking = request.mode === 'pick'
-  const keyframe = request.mode === 'pick' && request.target !== 'references'
-  const [filter, setFilter] = useState<Filter>(keyframe ? 'image' : 'all')
+  const studio = request.mode === 'pick' && request.target === 'studio' ? request : null
+  const keyframe = request.mode === 'pick' && (request.target === 'start' || request.target === 'end')
+  const allowed: UploadKind[] = keyframe ? ['image'] : studio ? studio.kinds : ['image', 'video', 'audio']
+  const single = keyframe || (!!studio && !studio.multiple)
+  const excluded = useMemo(() => new Set(studio?.exclude ?? []), [studio])
+  const isAttached = (id: string) => (studio ? excluded.has(id) : attachedIds.has(id))
+  const [filter, setFilter] = useState<Filter>(allowed.length === 1 ? allowed[0] : 'all')
   const [selected, setSelected] = useState<Asset[]>([])
   const [pending, setPending] = useState<Pending[]>([])
   const [errors, setErrors] = useState<Record<string, string>>({})
@@ -361,18 +379,27 @@ export function AssetLibrary({ request, library, remaining, attachedIds, notify,
     return () => clearTimeout(t)
   }, [errors])
 
+  const studioKinds = studio?.kinds
   const counts = useMemo(() => {
     const c = { all: assets.length, image: 0, video: 0, audio: 0 }
     assets.forEach((a) => c[a.kind]++)
+    if (studioKinds) c.all = studioKinds.reduce((n, k) => n + c[k], 0)
     return c
-  }, [assets])
-
-  const visible = useMemo(() => (filter === 'all' ? assets : assets.filter((a) => a.kind === filter)), [assets, filter])
+  }, [assets, studioKinds])
+  const visible = useMemo(
+    () => (filter === 'all' ? (studioKinds ? assets.filter((a) => studioKinds.includes(a.kind)) : assets) : assets.filter((a) => a.kind === filter)),
+    [assets, filter, studioKinds],
+  )
 
   /** Why `asset` can't be added to `current` selection, or null if it can. */
   const blockReason = (asset: Asset, current: Asset[]): string | null => {
     if (request.mode !== 'pick') return null
     if (keyframe) return asset.kind === 'image' ? null : 'Keyframes must be images'
+    if (studio) {
+      if (!studio.kinds.includes(asset.kind)) return `Only ${studio.kinds.map((k) => KIND_WORD[k][1]).join(' or ')} here`
+      if (excluded.has(asset.id)) return 'Already added'
+      return null
+    }
     if (attachedIds.has(asset.id)) return 'Already attached'
     if (current.length >= remaining.total) return remaining.total === 0 ? 'Reference limit reached' : `Only ${remaining.total} more allowed`
     const sameKind = current.filter((a) => a.kind === asset.kind).length
@@ -383,7 +410,7 @@ export function AssetLibrary({ request, library, remaining, attachedIds, notify,
   const toggle = (asset: Asset) => {
     setSelected((cur) => {
       if (cur.some((a) => a.id === asset.id)) return cur.filter((a) => a.id !== asset.id)
-      if (keyframe) return asset.kind === 'image' ? [asset] : cur
+      if (single) return blockReason(asset, []) ? cur : [asset]
       return blockReason(asset, cur) ? cur : [...cur, asset]
     })
   }
@@ -409,7 +436,7 @@ export function AssetLibrary({ request, library, remaining, attachedIds, notify,
           upsert(asset)
           if (request.mode === 'pick') {
             setSelected((cur) => {
-              if (keyframe) return asset.kind === 'image' ? [asset] : cur
+              if (single) return blockReason(asset, []) ? cur : [asset]
               return blockReason(asset, cur) ? cur : [...cur, asset]
             })
           }
@@ -434,9 +461,16 @@ export function AssetLibrary({ request, library, remaining, attachedIds, notify,
     }
   }
 
-  const title = !picking ? 'Assets' : keyframe ? `Choose ${request.target === 'start' ? 'start' : 'end'} frame` : 'Choose references'
+  const title = !picking
+    ? 'Assets'
+    : studio
+      ? studio.title
+      : keyframe
+        ? `Choose ${request.target === 'start' ? 'start' : 'end'} frame`
+        : 'Choose references'
   let subtitle: string
   if (!picking) subtitle = 'Your uploads and clips, saved across sessions'
+  else if (studio) subtitle = `Pick ${studio.multiple ? '' : 'one '}${studio.kinds.map((k) => KIND_WORD[k][studio.multiple ? 1 : 0]).join(' or ')}`
   else if (keyframe) subtitle = 'Pick one image'
   else if (remaining.total === 0) subtitle = 'Reference limit reached — remove one in the composer to add more'
   else {
@@ -444,18 +478,18 @@ export function AssetLibrary({ request, library, remaining, attachedIds, notify,
     subtitle = `Up to ${remaining.total} more · ${kinds.join(' · ')}`
   }
 
-  const tabs: Array<{ value: Filter; label: string }> = keyframe
-    ? [{ value: 'image', label: 'Images' }]
-    : [
-        { value: 'all', label: 'All' },
-        { value: 'image', label: 'Images' },
-        { value: 'video', label: 'Videos' },
-        { value: 'audio', label: 'Audio' },
-      ]
+  const allTabs: Array<{ value: UploadKind; label: string }> = [
+    { value: 'image', label: 'Images' },
+    { value: 'video', label: 'Videos' },
+    { value: 'audio', label: 'Audio' },
+  ]
+  const kindTabs = allTabs.filter((t) => allowed.includes(t.value))
+  const tabs: Array<{ value: Filter; label: string }> = kindTabs.length > 1 ? [{ value: 'all', label: 'All' }, ...kindTabs] : kindTabs
+  const accept = allowed.map((k) => `${k}/*`).join(',')
   const emptyWord = filter === 'all' ? 'assets' : filter === 'audio' ? 'audio' : `${filter}s`
 
   return (
-    <div className="fixed inset-0 z-[70] flex items-center justify-center p-3 sm:p-6" role="presentation">
+    <div className="fixed inset-0 z-[70] flex items-center justify-center p-3 sm:p-6 sheet:bottom-(--footer-h) sheet:p-0!" role="presentation">
       <div className="animate-fade-in absolute inset-0 bg-black/75 backdrop-blur-md" onClick={onClose} />
       <div
         ref={dialogRef}
@@ -463,7 +497,7 @@ export function AssetLibrary({ request, library, remaining, attachedIds, notify,
         aria-modal="true"
         aria-labelledby="asset-library-title"
         tabIndex={-1}
-        className="animate-pop-in relative flex h-[min(880px,100%)] w-full max-w-[1240px] flex-col overflow-hidden rounded-3xl border border-white/10 bg-[#0f0f11] shadow-2xl shadow-black outline-none"
+        className="animate-pop-in relative flex h-[min(880px,100%)] w-full max-w-[1240px] flex-col overflow-hidden rounded-3xl border border-white/10 bg-[#0f0f11] shadow-2xl shadow-black outline-none sheet:h-full! sheet:rounded-none! sheet:border-0! sheet:pt-[env(safe-area-inset-top)] sheet:pr-[env(safe-area-inset-right)] sheet:pl-[env(safe-area-inset-left)]"
         onDragEnter={(e) => {
           if (!e.dataTransfer.types.includes('Files')) return
           e.preventDefault()
@@ -487,8 +521,8 @@ export function AssetLibrary({ request, library, remaining, attachedIds, notify,
         <input
           ref={inputRef}
           type="file"
-          accept={keyframe ? 'image/*' : ACCEPT}
-          multiple={!keyframe}
+          accept={picking ? accept : ACCEPT}
+          multiple={!single}
           hidden
           onChange={(e) => {
             if (e.target.files?.length) uploadFiles(e.target.files)
@@ -496,9 +530,9 @@ export function AssetLibrary({ request, library, remaining, attachedIds, notify,
           }}
         />
 
-        <header className="flex flex-wrap items-center gap-x-4 gap-y-3 border-b border-white/[0.06] px-5 py-3.5">
-          <div className="mr-auto flex min-w-0 items-center gap-3">
-            <span className="flex size-9 shrink-0 items-center justify-center rounded-xl bg-white/[0.06] text-white/70">
+        <header className="flex flex-wrap items-center gap-x-4 gap-y-3 border-b border-white/[0.06] px-5 py-3.5 max-sm:gap-x-2 max-sm:px-4 max-sm:py-3">
+          <div className="mr-auto flex min-w-0 items-center gap-3 max-sm:flex-1 max-sm:basis-0">
+            <span className="flex size-9 shrink-0 items-center justify-center rounded-xl bg-white/[0.06] text-white/70 max-sm:hidden">
               <LibraryBig className="size-4" />
             </span>
             <div className="min-w-0">
@@ -506,11 +540,11 @@ export function AssetLibrary({ request, library, remaining, attachedIds, notify,
                 {title}
                 {!picking && status === 'ready' && <span className="text-[12px] font-normal text-white/35 tabular-nums">{assets.length}</span>}
               </h2>
-              <p className={cn('truncate text-[11.5px]', picking && remaining.total === 0 && !keyframe ? 'text-amber-300/80' : 'text-white/40')}>{subtitle}</p>
+              <p className={cn('truncate text-[11.5px]', picking && remaining.total === 0 && !keyframe && !studio ? 'text-amber-300/80' : 'text-white/40')}>{subtitle}</p>
             </div>
           </div>
           {tabs.length > 1 && (
-            <div className="w-full sm:w-auto">
+            <div className="w-full max-sm:order-last sm:w-auto">
               <Segmented<Filter>
                 ariaLabel="Filter assets"
                 size="sm"
@@ -532,7 +566,7 @@ export function AssetLibrary({ request, library, remaining, attachedIds, notify,
             <button
               type="button"
               onClick={() => inputRef.current?.click()}
-              className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-white/10 bg-white/[0.06] px-3 text-[13px] font-medium text-white/85 transition hover:bg-white/10 hover:text-white"
+              className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-white/10 bg-white/[0.06] px-3 text-[13px] font-medium text-white/85 transition hover:bg-white/10 hover:text-white touch:h-10"
             >
               <UploadIcon className="size-3.5" /> Upload
             </button>
@@ -541,16 +575,16 @@ export function AssetLibrary({ request, library, remaining, attachedIds, notify,
               onClick={onClose}
               aria-label="Close assets"
               data-autofocus
-              className="flex size-9 items-center justify-center rounded-xl text-white/50 transition hover:bg-white/10 hover:text-white"
+              className="flex size-9 items-center justify-center rounded-xl text-white/50 transition hover:bg-white/10 hover:text-white touch:size-10 touch:bg-white/[0.06] touch:text-white/80"
             >
               <X className="size-4" />
             </button>
           </div>
         </header>
 
-        <div className="scroll-thin relative min-h-0 flex-1 overflow-y-auto px-5 py-5">
+        <div className="scroll-thin relative min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 py-5 max-sm:px-3 max-sm:py-4">
           {status === 'loading' && assets.length === 0 ? (
-            <div className="grid grid-cols-[repeat(auto-fill,minmax(176px,1fr))] gap-x-3 gap-y-4" aria-busy="true" aria-label="Loading assets">
+            <div className="grid grid-cols-2 gap-x-3 gap-y-4 sm:grid-cols-[repeat(auto-fill,minmax(176px,1fr))]" aria-busy="true" aria-label="Loading assets">
               {Array.from({ length: 10 }, (_, i) => (
                 <div key={i}>
                   <div className="skeleton-shimmer aspect-[4/3] rounded-xl border border-white/[0.05]" />
@@ -583,11 +617,11 @@ export function AssetLibrary({ request, library, remaining, attachedIds, notify,
               </span>
               <span className="text-[14px] font-medium text-white/80">{assets.length === 0 ? 'Your library is empty' : `No ${emptyWord} yet`}</span>
               <span className="max-w-xs text-[12px] leading-relaxed text-white/40">
-                Drop {keyframe ? 'images' : 'images, videos or audio'} here or click to upload. Assets stay available for every generation.
+                Drop {keyframe ? 'images' : studio ? studio.kinds.map((k) => KIND_WORD[k][1]).join(' or ') : 'images, videos or audio'} here or click to upload. Assets stay available for every generation.
               </span>
             </button>
           ) : (
-            <div className="grid grid-cols-[repeat(auto-fill,minmax(176px,1fr))] gap-x-3 gap-y-4">
+            <div className="grid grid-cols-2 gap-x-3 gap-y-4 sm:grid-cols-[repeat(auto-fill,minmax(176px,1fr))]">
               {pending.filter((p) => filter === 'all' || p.kind === filter).map((p) => (
                 <PendingCard key={p.key} item={p} />
               ))}
@@ -599,8 +633,8 @@ export function AssetLibrary({ request, library, remaining, attachedIds, notify,
                     asset={asset}
                     picking={picking}
                     selected={isSelected}
-                    disabledReason={isSelected ? null : keyframe ? blockReason(asset, []) : blockReason(asset, selected)}
-                    attached={attachedIds.has(asset.id)}
+                    disabledReason={isSelected ? null : single ? blockReason(asset, []) : blockReason(asset, selected)}
+                    attached={isAttached(asset.id)}
                     canAttach={!attachedIds.has(asset.id) && remaining.total > 0 && remaining[asset.kind] > 0}
                     error={errors[asset.id]}
                     notify={notify}
@@ -631,7 +665,7 @@ export function AssetLibrary({ request, library, remaining, attachedIds, notify,
         </div>
 
         {picking ? (
-          <footer className="flex items-center gap-3 border-t border-white/[0.06] bg-[#0f0f11]/95 px-5 py-3">
+          <footer className="flex items-center gap-3 border-t border-white/[0.06] bg-[#0f0f11]/95 px-5 py-3 max-sm:gap-2 max-sm:px-4">
             <span className="text-[12.5px] text-white/55 tabular-nums">
               {selected.length > 0 ? (
                 <>
@@ -639,6 +673,8 @@ export function AssetLibrary({ request, library, remaining, attachedIds, notify,
                 </>
               ) : keyframe ? (
                 'Select an image'
+              ) : studio ? (
+                subtitle
               ) : (
                 'Select assets to attach'
               )}
@@ -652,24 +688,29 @@ export function AssetLibrary({ request, library, remaining, attachedIds, notify,
               <button
                 type="button"
                 onClick={onClose}
-                className="inline-flex h-9 items-center rounded-xl px-3 text-[13px] font-medium text-white/60 transition hover:bg-white/[0.06] hover:text-white"
+                className="inline-flex h-9 items-center rounded-xl px-3 text-[13px] font-medium text-white/60 transition hover:bg-white/[0.06] hover:text-white touch:h-11"
               >
                 Cancel
               </button>
               <button
                 type="button"
                 disabled={selected.length === 0}
-                onClick={() => onPick(selected)}
-                className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-accent px-4 text-[13px] font-semibold text-accent-ink transition hover:bg-accent-hover disabled:cursor-not-allowed disabled:bg-white/[0.06] disabled:text-white/30"
+                onClick={() => (studio ? studio.onPick(selected) : onPick(selected))}
+                className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-accent px-4 text-[13px] font-semibold text-accent-ink transition hover:bg-accent-hover disabled:cursor-not-allowed disabled:bg-white/[0.06] disabled:text-white/30 touch:h-11"
               >
-                {keyframe ? `Use as ${request.target} frame` : `Attach ${selected.length || ''}`.trim()}
+                {studio
+                  ? `${studio.confirmLabel ?? 'Add'} ${studio.multiple && selected.length ? selected.length : ''}`.trim()
+                  : keyframe
+                    ? `Use as ${request.mode === 'pick' ? request.target : ''} frame`
+                    : `Attach ${selected.length || ''}`.trim()}
               </button>
             </div>
           </footer>
         ) : (
           <footer className="flex items-center justify-between gap-3 border-t border-white/[0.06] px-5 py-2.5 text-[11px] text-white/30">
-            <span>Drop files anywhere in this window to upload · 500 MB max per file</span>
-            <span className="hidden sm:inline">Hover a card to preview · ✂ to clip video or audio</span>
+            <span className="touch:hidden">Drop files anywhere in this window to upload · 500 MB max per file</span>
+            <span className="hidden touch:inline">500 MB max per file · tap ✂ to clip video or audio</span>
+            <span className="hidden sm:inline touch:hidden!">Hover a card to preview · ✂ to clip video or audio</span>
           </footer>
         )}
       </div>

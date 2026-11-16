@@ -63,7 +63,7 @@ function NameField({ value, onCommit, label }: { value: string; onCommit: (v: st
   return (
     <label
       title={`@${value}`}
-      className="group/name flex h-6 items-center rounded-md px-1 text-[11.5px] transition-colors focus-within:bg-white/[0.06] hover:bg-white/[0.04]"
+      className="group/name flex h-6 items-center rounded-md px-1 text-[11.5px] transition-colors focus-within:bg-white/[0.06] hover:bg-white/[0.04] touch:h-8"
     >
       <span className="text-accent/70">@</span>
       <input
@@ -146,7 +146,7 @@ interface Props {
 }
 
 const attachBtn =
-  'inline-flex h-9 items-center gap-1.5 rounded-xl border border-white/10 bg-white/[0.05] px-3 text-[12.5px] font-medium text-white/85 transition hover:border-white/20 hover:bg-white/10 hover:text-white'
+  'inline-flex h-9 items-center gap-1.5 rounded-xl border border-white/10 bg-white/[0.05] px-3 text-[12.5px] font-medium text-white/85 transition hover:border-white/20 hover:bg-white/10 hover:text-white touch:h-10'
 
 /** Problems the backend would reject at generate time, phrased for the user. */
 function mediaWarnings(items: RefItem[]): string[] {
@@ -235,7 +235,7 @@ export function ReferencesTray({ items, config, onAdd, onChoose, onRemove, onRen
           </span>
         </div>
       ) : (
-        <div className="grid grid-cols-4 gap-2">
+        <div className="grid grid-cols-3 gap-2 sm:grid-cols-4">
           {items.map((item) => {
             const long = item.kind !== 'image' && isOverClipMax(item.duration)
             const clippable = item.kind !== 'image' && item.status === 'ready' && !!item.upload?.url
@@ -269,10 +269,10 @@ export function ReferencesTray({ items, config, onAdd, onChoose, onRemove, onRen
                       aria-label={`Clip @${item.name}`}
                       title={item.upload?.source_id ? 'Re-clip from the original' : 'Clip'}
                       className={cn(
-                        'absolute right-1 bottom-1 flex size-6 items-center justify-center rounded-full backdrop-blur transition focus-visible:opacity-100',
+                        'absolute right-1 bottom-1 flex size-6 items-center justify-center rounded-full backdrop-blur transition focus-visible:opacity-100 touch:size-8',
                         long
                           ? 'bg-amber-400 text-black hover:bg-amber-300'
-                          : 'bg-black/70 text-white/85 opacity-0 group-hover/ref:opacity-100 hover:bg-white hover:text-black',
+                          : 'bg-black/70 text-white/85 opacity-0 group-hover/ref:opacity-100 hover:bg-white hover:text-black touch:opacity-100',
                       )}
                     >
                       <Scissors className="size-3" />
@@ -283,7 +283,7 @@ export function ReferencesTray({ items, config, onAdd, onChoose, onRemove, onRen
                     onClick={() => onRemove(item.key)}
                     aria-label={`Remove @${item.name}`}
                     className={cn(
-                      'absolute right-1 flex size-5 items-center justify-center rounded-full bg-black/70 text-white/80 opacity-0 backdrop-blur transition group-hover/ref:opacity-100 hover:bg-white hover:text-black focus-visible:opacity-100',
+                      'absolute right-1 flex size-5 items-center justify-center rounded-full bg-black/70 text-white/80 opacity-0 backdrop-blur transition group-hover/ref:opacity-100 hover:bg-white hover:text-black focus-visible:opacity-100 touch:size-8 touch:opacity-100',
                       long && item.status === 'ready' ? 'top-6' : 'top-1',
                     )}
                   >

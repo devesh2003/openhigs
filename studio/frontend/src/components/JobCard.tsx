@@ -39,7 +39,7 @@ function ActionButton({
   download?: string
 }) {
   const cls =
-    'inline-flex size-8 items-center justify-center rounded-lg border border-white/[0.08] bg-black/40 text-white/80 backdrop-blur transition hover:border-white/20 hover:bg-white/10 hover:text-white'
+    'inline-flex size-8 items-center justify-center rounded-lg border border-white/[0.08] bg-black/40 text-white/80 backdrop-blur transition hover:border-white/20 hover:bg-white/10 hover:text-white touch:size-10 touch:bg-black/55'
   if (href) {
     return (
       <a href={href} download={download} aria-label={label} title={label} className={cls} onClick={(e) => e.stopPropagation()}>
@@ -135,7 +135,11 @@ function JobCardInner({ job, config, version, onOpen, onCancel, onDelete, onRetr
 
   return (
     <article
-      className={cn('group/card relative animate-pop-in', (menuOpen || hover) && 'z-20')}
+      className={cn(
+        'group/card relative animate-pop-in max-sm:mx-auto max-sm:w-full max-sm:max-w-[calc(70dvh*var(--ratio))]',
+        (menuOpen || hover) && 'z-20',
+      )}
+      style={{ ['--ratio' as string]: ratio }}
       onMouseEnter={() => setHover(true)}
       onMouseLeave={() => setHover(false)}
     >
@@ -180,7 +184,7 @@ function JobCardInner({ job, config, version, onOpen, onCancel, onDelete, onRetr
               <img src={poster} alt="" className="size-full object-cover" />
             ) : null}
             {!poster && !loadedFrame && <div className="skeleton-shimmer absolute inset-0" />}
-            <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/60 via-transparent to-black/30 opacity-0 transition-opacity duration-300 group-hover/card:opacity-100 group-focus-within/card:opacity-100" />
+            <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/60 via-transparent to-black/30 opacity-0 transition-opacity duration-300 group-hover/card:opacity-100 group-focus-within/card:opacity-100 touch:opacity-100" />
             <div className="pointer-events-none absolute right-2.5 bottom-2.5 flex items-center gap-1 rounded-md bg-black/55 px-1.5 py-0.5 text-[10.5px] font-medium text-white/85 tabular-nums backdrop-blur transition-opacity group-hover/card:opacity-0">
               <Play className="size-2.5 fill-current" />
               {job.duration_s != null ? `${formatSeconds(job.duration_s, 1)}s` : ''}
@@ -212,11 +216,11 @@ function JobCardInner({ job, config, version, onOpen, onCancel, onDelete, onRetr
               <button
                 type="button"
                 onClick={() => onRetry(job)}
-                className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-white/[0.08] px-3 text-[12px] font-medium text-white/85 transition hover:bg-white/15 hover:text-white"
+                className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-white/[0.08] px-3 text-[12px] font-medium text-white/85 transition hover:bg-white/15 hover:text-white touch:h-10 touch:px-4"
               >
                 <RotateCcw className="size-3.5" /> Retry
               </button>
-              <DeleteButton onConfirm={() => onDelete(job)} />
+              <DeleteButton onConfirm={() => onDelete(job)} className="touch:h-10 touch:min-w-10" />
             </div>
           </div>
         )}
@@ -248,7 +252,7 @@ function JobCardInner({ job, config, version, onOpen, onCancel, onDelete, onRetr
           onClick={() => onCancel(job)}
           aria-label="Cancel generation"
           title="Cancel"
-          className="absolute top-2.5 right-2.5 inline-flex h-7 items-center gap-1 rounded-lg border border-white/[0.08] bg-black/50 px-2 text-[11.5px] font-medium text-white/70 opacity-70 backdrop-blur transition hover:border-rose-400/40 hover:bg-rose-500/20 hover:text-rose-100 hover:opacity-100 focus-visible:opacity-100"
+          className="absolute top-2.5 right-2.5 inline-flex h-7 items-center gap-1 rounded-lg border border-white/[0.08] bg-black/50 px-2 text-[11.5px] font-medium text-white/70 opacity-70 backdrop-blur transition hover:border-rose-400/40 hover:bg-rose-500/20 hover:text-rose-100 hover:opacity-100 focus-visible:opacity-100 touch:h-10 touch:px-3 touch:opacity-100"
         >
           <X className="size-3.5" /> Cancel
         </button>
@@ -258,7 +262,9 @@ function JobCardInner({ job, config, version, onOpen, onCancel, onDelete, onRetr
         <div
           className={cn(
             'absolute top-2.5 right-2.5 flex items-center gap-1.5 transition-all duration-200',
-            menuOpen ? 'opacity-100' : 'pointer-events-none -translate-y-1 opacity-0 group-focus-within/card:pointer-events-auto group-focus-within/card:translate-y-0 group-focus-within/card:opacity-100 group-hover/card:pointer-events-auto group-hover/card:translate-y-0 group-hover/card:opacity-100',
+            menuOpen
+              ? 'opacity-100'
+              : 'pointer-events-none -translate-y-1 opacity-0 group-focus-within/card:pointer-events-auto group-focus-within/card:translate-y-0 group-focus-within/card:opacity-100 group-hover/card:pointer-events-auto group-hover/card:translate-y-0 group-hover/card:opacity-100 touch:pointer-events-auto touch:translate-y-0 touch:opacity-100',
           )}
         >
           {current?.url && (
@@ -266,19 +272,19 @@ function JobCardInner({ job, config, version, onOpen, onCancel, onDelete, onRetr
               <Download className="size-3.5" />
             </ActionButton>
           )}
-          <UpscaleMenu job={job} resolutions={config.upscale_resolutions} onUpscale={onUpscale} onOpenChange={setMenuOpen} />
+          <UpscaleMenu job={job} resolutions={config.upscale_resolutions} onUpscale={onUpscale} onOpenChange={setMenuOpen} className="touch:h-10 touch:bg-black/55 touch:px-2.5" />
           <ActionButton label="Reuse settings" onClick={() => onReuse(job)}>
             <SlidersHorizontal className="size-3.5" />
           </ActionButton>
-          <DeleteButton onConfirm={() => onDelete(job)} />
+          <DeleteButton onConfirm={() => onDelete(job)} className="touch:h-10 touch:min-w-10" />
         </div>
       )}
 
       <div className="mt-2 px-1">
-        <p className="line-clamp-1 text-[12.5px] text-white/60" title={job.params.prompt}>
+        <p className="line-clamp-1 text-[12.5px] text-white/60 max-sm:line-clamp-2 max-sm:text-[13.5px] max-sm:leading-snug max-sm:text-white/70" title={job.params.prompt}>
           {job.params.prompt}
         </p>
-        <div className="mt-0.5 flex items-center gap-1.5 text-[11px] text-white/30 tabular-nums">
+        <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 text-[11px] text-white/30 tabular-nums max-sm:mt-1 max-sm:text-[12px] max-sm:text-white/45">
           {job.width && job.height ? (
             <span>
               {job.width}×{job.height}

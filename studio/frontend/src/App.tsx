@@ -1,24 +1,54 @@
-import { useCallback, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { api, isMock, lookupUpload, type Asset, type Job, type Resolution, type Upload, type UpscaleResolution } from './api'
+import type { PickAssets } from './cine/LibraryPanel'
+import { StudioView } from './cine/StudioView'
 import { AssetLibrary, type LibraryRequest } from './components/AssetLibrary'
 import { Clipper, type ClipTarget } from './components/Clipper'
 import { Composer } from './components/Composer'
 import { Gallery } from './components/Gallery'
 import { JobModal } from './components/JobModal'
 import { useToast } from './components/Toast'
-import { TopBar } from './components/TopBar'
+import { TopBar, type AppView } from './components/TopBar'
 import { useAssets } from './hooks/useAssets'
 import { useConfig, useHealth } from './hooks/useBackend'
 import { remainingSlots, toRequest, useComposer, type KeyframeSlot, type RefItem } from './hooks/useComposer'
 import { useJobs, type ClientJob } from './hooks/useJobs'
-import { formatSeconds, resLabel } from './lib/utils'
+import { cn, formatSeconds, resLabel } from './lib/utils'
 
 const errMsg = (e: unknown, fallback: string) => (e instanceof Error && e.message ? e.message : fallback)
 
 let clipCounter = 0
 
+const viewFromHash = (): AppView => (window.location.hash === '#studio' ? 'studio' : 'generate')
+
+/** Active workspace, mirrored in the URL hash (`#studio`). */
+function useView() {
+  const [view, setViewState] = useState<AppView>(viewFromHash)
+  useEffect(() => {
+    const sync = () => setViewState(viewFromHash())
+    window.addEventListener('hashchange', sync)
+    window.addEventListener('popstate', sync)
+    return () => {
+      window.removeEventListener('hashchange', sync)
+      window.removeEventListener('popstate', sync)
+    }
+  }, [])
+  const setView = useCallback((v: AppView) => {
+    if (v === viewFromHash()) return
+    const { pathname, search } = window.location
+    window.history.pushState(null, '', v === 'studio' ? `${pathname}${search}#studio` : `${pathname}${search}`)
+    setViewState(v)
+  }, [])
+  return [view, setView] as const
+}
+
 export default function App() {
   const notify = useToast()
+  const [view, setView] = useView()
+  const [studioMounted, setStudioMounted] = useState(view === 'studio')
+  useEffect(() => {
+    if (view === 'studio') setStudioMounted(true)
+  }, [view])
   const { config } = useConfig()
   const health = useHealth(10000)
   const { jobs, loading, loadError, connected, ingest, removeLocal } = useJobs()
@@ -144,11 +174,26 @@ export default function App() {
   const onPick = useCallback(
     (picked: Asset[]) => {
       if (!library || library.mode !== 'pick') return
-      if (library.target === 'references') addUploads(picked)
+      if (library.target === 'studio') library.onPick(picked)
+      else if (library.target === 'references') addUploads(picked)
       else if (picked[0]) setKeyframeUpload(library.target, picked[0])
       setLibrary(null)
     },
     [library, addUploads, setKeyframeUpload],
+  )
+
+  const onStudioPick = useCallback<PickAssets>(
+    (req) =>
+      setLibrary({
+        ...req,
+        mode: 'pick',
+        target: 'studio',
+        onPick: (picked) => {
+          req.onPick(picked)
+          setLibrary(null)
+        },
+      }),
+    [],
   )
 
   const onAttachAsset = useCallback(
@@ -220,10 +265,23 @@ export default function App() {
   const activeCount = jobs.filter((j) => j.status === 'queued' || j.status === 'running').length
 
   return (
-    <div className="flex min-h-dvh flex-col pb-7 lg:h-dvh lg:min-h-0">
-      <TopBar health={health} connected={connected} mock={isMock} onOpenAssets={() => setLibrary({ mode: 'browse' })} />
+    <div className="flex min-h-dvh flex-col pb-(--footer-h) lg:h-dvh lg:min-h-0">
+      <TopBar
+        health={health}
+        connected={connected}
+        mock={isMock}
+        view={view}
+        onViewChange={setView}
+        onOpenAssets={() => setLibrary({ mode: 'browse' })}
+      />
 
-      <div className="flex flex-1 flex-col lg:min-h-0 lg:flex-row">
+      {studioMounted && (
+        <div className={cn('flex flex-1 flex-col lg:min-h-0', view !== 'studio' && 'hidden')}>
+          <StudioView active={view === 'studio' && !library && !activeClip} onPickAssets={onStudioPick} />
+        </div>
+      )}
+
+      <div className={cn('flex flex-1 flex-col lg:min-h-0 lg:flex-row', view === 'studio' && 'hidden')}>
         <aside
           ref={asideRef}
           className="scroll-thin w-full shrink-0 border-b border-white/[0.06] bg-panel lg:w-[400px] lg:overflow-y-auto lg:border-r lg:border-b-0"
@@ -267,7 +325,7 @@ export default function App() {
         </main>
       </div>
 
-      <footer className="fixed inset-x-0 bottom-0 z-30 flex h-7 items-center justify-center border-t border-white/[0.05] bg-ink/90 text-[11px] text-white/35 backdrop-blur">
+      <footer className="fixed inset-x-0 bottom-0 z-30 flex h-(--footer-h) items-center justify-center border-t border-white/[0.05] bg-ink/90 pb-[env(safe-area-inset-bottom)] text-[11px] text-white/35 backdrop-blur">
         Powered by <span className="ml-1 font-medium text-white/55">MiniMax H3</span>
       </footer>
 

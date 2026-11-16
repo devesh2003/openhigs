@@ -42,7 +42,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
     <ToastContext.Provider value={value}>
       {children}
       <div
-        className="pointer-events-none fixed bottom-12 left-1/2 z-[100] flex w-full max-w-md -translate-x-1/2 flex-col items-center gap-2 px-4"
+        className="pointer-events-none fixed bottom-[calc(var(--footer-h)+1.25rem)] left-1/2 z-[100] flex w-full max-w-md -translate-x-1/2 flex-col items-center gap-2 px-4 max-lg:top-[calc(env(safe-area-inset-top)+4rem)] max-lg:bottom-auto"
         role="status"
         aria-live="polite"
       >
@@ -63,7 +63,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
               <button
                 type="button"
                 onClick={() => dismiss(t.id)}
-                className="-mr-1 rounded-md p-0.5 text-white/40 transition hover:bg-white/10 hover:text-white"
+                className="-mr-1 rounded-md p-0.5 text-white/40 transition hover:bg-white/10 hover:text-white touch:-my-1.5 touch:-mr-2 touch:p-2"
                 aria-label="Dismiss"
               >
                 <X className="size-3.5" />

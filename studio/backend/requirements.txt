@@ -6,3 +6,4 @@ aiosqlite==0.22.1
 python-multipart==0.0.33
 pillow==13.0.0
 pydantic==2.14.3
+open-h3-ir==0.4.1

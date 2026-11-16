@@ -197,7 +197,7 @@ function Bars({ peaks, className }: { peaks: number[]; className?: string }) {
 }
 
 function Kbd({ children }: { children: React.ReactNode }) {
-  return <kbd className="rounded border border-white/10 bg-white/[0.06] px-1 py-px font-sans text-[10px] font-medium text-white/60">{children}</kbd>
+  return <kbd className="rounded border border-white/10 bg-white/[0.06] px-1 py-px font-sans text-[10px] font-medium text-white/60 touch:hidden">{children}</kbd>
 }
 
 export function Clipper({ target, otherSeconds, queued, onCancel, onDone }: Props) {
@@ -488,7 +488,7 @@ export function Clipper({ target, otherSeconds, queued, onCancel, onDone }: Prop
   const saving = mode === 'asset' || saveAsset
 
   return (
-    <div className="fixed inset-0 z-[90] flex items-center justify-center p-3 sm:p-6" role="presentation">
+    <div className="fixed inset-0 z-[90] flex items-center justify-center p-3 sm:p-6 sheet:bottom-(--footer-h) sheet:p-0!" role="presentation">
       <div className="animate-fade-in absolute inset-0 bg-black/80 backdrop-blur-md" onClick={() => !busy && onCancel()} />
       <div
         ref={dialogRef}
@@ -500,9 +500,9 @@ export function Clipper({ target, otherSeconds, queued, onCancel, onDone }: Prop
         onKeyUp={(e) => {
           if (e.key === ' ' && (e.target as HTMLElement).tagName !== 'INPUT') e.preventDefault()
         }}
-        className="animate-pop-in relative flex max-h-full w-full max-w-[980px] flex-col overflow-hidden rounded-3xl border border-white/10 bg-[#0f0f11] shadow-2xl shadow-black outline-none"
+        className="animate-pop-in relative flex max-h-full w-full max-w-[980px] flex-col overflow-hidden rounded-3xl border border-white/10 bg-[#0f0f11] shadow-2xl shadow-black outline-none sheet:h-full! sheet:rounded-none! sheet:border-0! sheet:pt-[env(safe-area-inset-top)] sheet:pr-[env(safe-area-inset-right)] sheet:pl-[env(safe-area-inset-left)]"
       >
-        <header className="flex items-center gap-3 border-b border-white/[0.06] px-5 py-3.5">
+        <header className="flex items-center gap-3 border-b border-white/[0.06] px-5 py-3.5 max-sm:px-4 max-sm:py-3">
           <span className="flex size-9 shrink-0 items-center justify-center rounded-xl bg-accent/10 text-accent">
             <Scissors className="size-4" />
           </span>
@@ -521,13 +521,13 @@ export function Clipper({ target, otherSeconds, queued, onCancel, onDone }: Prop
             onClick={onCancel}
             disabled={busy}
             aria-label="Close clipper"
-            className="flex size-9 items-center justify-center rounded-xl text-white/50 transition hover:bg-white/10 hover:text-white disabled:opacity-30"
+            className="flex size-9 items-center justify-center rounded-xl text-white/50 transition hover:bg-white/10 hover:text-white disabled:opacity-30 touch:size-10 touch:bg-white/[0.06] touch:text-white/80"
           >
             <X className="size-4" />
           </button>
         </header>
 
-        <div className="scroll-thin min-h-0 flex-1 overflow-y-auto">
+        <div className="scroll-thin min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain">
           {auto && duration != null && (
             <div className="mx-5 mt-4 flex items-start gap-2 rounded-xl border border-amber-400/20 bg-amber-400/[0.06] px-3 py-2 text-[12px] leading-snug text-amber-100/90">
               <Info className="mt-px size-3.5 shrink-0 text-amber-300" />
@@ -561,7 +561,7 @@ export function Clipper({ target, otherSeconds, queued, onCancel, onDone }: Prop
                   }
                 }}
                 onError={() => setMediaError(true)}
-                className="mx-auto block aspect-video max-h-[46vh] w-full cursor-pointer object-contain"
+                className="mx-auto block aspect-video max-h-[46vh] w-full cursor-pointer object-contain max-sm:max-h-[34dvh]"
               />
             ) : (
               <div className="relative flex h-[200px] flex-col items-center justify-center gap-3 bg-gradient-to-br from-violet-500/15 via-black to-sky-500/10 px-8">
@@ -614,7 +614,7 @@ export function Clipper({ target, otherSeconds, queued, onCancel, onDone }: Prop
               onClick={togglePlay}
               disabled={mediaError || busy}
               aria-label={playing ? 'Pause' : 'Play'}
-              className="flex size-9 items-center justify-center rounded-xl bg-white text-black transition hover:bg-white/90 disabled:opacity-30"
+              className="flex size-9 items-center justify-center rounded-xl bg-white text-black transition hover:bg-white/90 disabled:opacity-30 touch:size-11"
             >
               {playing ? <Pause className="size-4 fill-current" /> : <Play className="size-4 translate-x-px fill-current" />}
             </button>
@@ -626,7 +626,7 @@ export function Clipper({ target, otherSeconds, queued, onCancel, onDone }: Prop
                 type="button"
                 onClick={setIn}
                 disabled={!range || busy || tooShort}
-                className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-white/10 bg-white/[0.04] px-2.5 text-[12px] font-medium text-white/75 transition hover:bg-white/10 hover:text-white disabled:opacity-30"
+                className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-white/10 bg-white/[0.04] px-2.5 text-[12px] font-medium text-white/75 transition hover:bg-white/10 hover:text-white disabled:opacity-30 touch:h-10 touch:px-3"
               >
                 Set in <Kbd>I</Kbd>
               </button>
@@ -634,7 +634,7 @@ export function Clipper({ target, otherSeconds, queued, onCancel, onDone }: Prop
                 type="button"
                 onClick={setOut}
                 disabled={!range || busy || tooShort}
-                className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-white/10 bg-white/[0.04] px-2.5 text-[12px] font-medium text-white/75 transition hover:bg-white/10 hover:text-white disabled:opacity-30"
+                className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-white/10 bg-white/[0.04] px-2.5 text-[12px] font-medium text-white/75 transition hover:bg-white/10 hover:text-white disabled:opacity-30 touch:h-10 touch:px-3"
               >
                 Set out <Kbd>O</Kbd>
               </button>
@@ -644,7 +644,7 @@ export function Clipper({ target, otherSeconds, queued, onCancel, onDone }: Prop
                 disabled={!range || busy || mediaError}
                 aria-pressed={looping && playing}
                 className={cn(
-                  'inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-[12px] font-medium transition disabled:opacity-30',
+                  'inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-[12px] font-medium transition disabled:opacity-30 touch:h-10 touch:px-3',
                   looping && playing
                     ? 'border-accent/40 bg-accent/15 text-accent'
                     : 'border-white/10 bg-white/[0.04] text-white/75 hover:bg-white/10 hover:text-white',
@@ -657,7 +657,7 @@ export function Clipper({ target, otherSeconds, queued, onCancel, onDone }: Prop
           </div>
 
           <div
-            className="mx-5 mt-4 touch-none px-3 select-none"
+            className="mx-5 mt-4 touch-none px-3 select-none touch:mt-5"
             onPointerDown={onPointerDown}
             onPointerMove={onPointerMove}
             onPointerUp={endDrag}
@@ -701,7 +701,7 @@ export function Clipper({ target, otherSeconds, queued, onCancel, onDone }: Prop
                     aria-valuenow={range.start}
                     aria-valuetext={`${formatSeconds(range.start, 1)} seconds`}
                     onKeyDown={handleKeys('start')}
-                    className="absolute inset-y-0 flex w-3 -translate-x-full cursor-ew-resize items-center justify-center rounded-l-md bg-accent outline-offset-2 transition-shadow hover:shadow-[0_0_0_3px_rgb(198_255_61/0.25)]"
+                    className="absolute inset-y-0 flex w-3 -translate-x-full cursor-ew-resize items-center justify-center rounded-l-md bg-accent outline-offset-2 transition-shadow hover:shadow-[0_0_0_3px_rgb(198_255_61/0.25)] touch:w-5 touch:before:absolute touch:before:inset-y-0 touch:before:-right-2 touch:before:-left-2.5"
                     style={{ left: `${pct(range.start)}%` }}
                   >
                     <span className="pointer-events-none h-6 w-[3px] rounded-full border-x border-accent-ink/40" />
@@ -716,7 +716,7 @@ export function Clipper({ target, otherSeconds, queued, onCancel, onDone }: Prop
                     aria-valuenow={range.end}
                     aria-valuetext={`${formatSeconds(range.end, 1)} seconds`}
                     onKeyDown={handleKeys('end')}
-                    className="absolute inset-y-0 flex w-3 cursor-ew-resize items-center justify-center rounded-r-md bg-accent outline-offset-2 transition-shadow hover:shadow-[0_0_0_3px_rgb(198_255_61/0.25)]"
+                    className="absolute inset-y-0 flex w-3 cursor-ew-resize items-center justify-center rounded-r-md bg-accent outline-offset-2 transition-shadow hover:shadow-[0_0_0_3px_rgb(198_255_61/0.25)] touch:w-5 touch:before:absolute touch:before:inset-y-0 touch:before:-right-2.5 touch:before:-left-2"
                     style={{ left: `${pct(range.end)}%` }}
                   >
                     <span className="pointer-events-none h-6 w-[3px] rounded-full border-x border-accent-ink/40" />
@@ -725,7 +725,7 @@ export function Clipper({ target, otherSeconds, queued, onCancel, onDone }: Prop
                     <span
                       data-drag="seek"
                       title="Drag to scrub"
-                      className="pointer-events-auto absolute -top-1.5 left-1/2 size-3 -translate-x-1/2 cursor-grab rounded-full bg-white shadow active:cursor-grabbing"
+                      className="pointer-events-auto absolute -top-1.5 left-1/2 size-3 -translate-x-1/2 cursor-grab rounded-full bg-white shadow active:cursor-grabbing touch:-top-3 touch:size-5"
                     />
                   </div>
                 </>
@@ -792,7 +792,7 @@ export function Clipper({ target, otherSeconds, queued, onCancel, onDone }: Prop
             </div>
           )}
 
-          <div className="mx-5 mt-3 mb-4 flex flex-wrap items-center gap-x-3 gap-y-1 text-[10.5px] text-white/30">
+          <div className="mx-5 mt-3 mb-4 flex flex-wrap items-center gap-x-3 gap-y-1 text-[10.5px] text-white/30 touch:hidden">
             <span className="flex items-center gap-1">
               <Kbd>Space</Kbd> play / pause
             </span>
@@ -808,9 +808,9 @@ export function Clipper({ target, otherSeconds, queued, onCancel, onDone }: Prop
           </div>
         </div>
 
-        <footer className="flex flex-wrap items-center gap-3 border-t border-white/[0.06] px-5 py-3">
+        <footer className="flex flex-wrap items-center gap-3 border-t border-white/[0.06] px-5 py-3 max-sm:px-4">
           {mode === 'attach' ? (
-            <label className="flex cursor-pointer items-center gap-2 text-[12.5px] text-white/70 select-none">
+            <label className="flex cursor-pointer items-center gap-2 text-[12.5px] text-white/70 select-none touch:min-h-10">
               <input type="checkbox" className="peer sr-only" checked={saveAsset} onChange={(e) => setSaveAsset(e.target.checked)} disabled={busy} />
               <CheckMark checked={saveAsset} className="peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-accent/70" />
               Save clip to assets
@@ -819,7 +819,7 @@ export function Clipper({ target, otherSeconds, queued, onCancel, onDone }: Prop
             <span className="text-[12.5px] text-white/50">Saved as a new asset</span>
           )}
           {saving && (
-            <label className="flex h-8 min-w-0 items-center rounded-lg border border-white/[0.08] bg-white/[0.03] px-2 text-[12px] focus-within:border-white/20">
+            <label className="flex h-8 min-w-0 items-center rounded-lg border border-white/[0.08] bg-white/[0.03] px-2 text-[12px] focus-within:border-white/20 max-sm:flex-1 touch:h-10">
               <span className="mr-1.5 text-white/35">Name</span>
               <input
                 value={name}
@@ -828,7 +828,7 @@ export function Clipper({ target, otherSeconds, queued, onCancel, onDone }: Prop
                 disabled={busy}
                 aria-label="Clip name"
                 spellCheck={false}
-                className="w-36 min-w-0 bg-transparent font-medium text-white/85 outline-none"
+                className="w-36 min-w-0 bg-transparent font-medium text-white/85 outline-none max-sm:w-auto max-sm:flex-1"
               />
             </label>
           )}
@@ -837,7 +837,7 @@ export function Clipper({ target, otherSeconds, queued, onCancel, onDone }: Prop
               type="button"
               onClick={onCancel}
               disabled={busy}
-              className="inline-flex h-9 items-center rounded-xl px-3 text-[13px] font-medium text-white/60 transition hover:bg-white/[0.06] hover:text-white disabled:opacity-40"
+              className="inline-flex h-9 items-center rounded-xl px-3 text-[13px] font-medium text-white/60 transition hover:bg-white/[0.06] hover:text-white disabled:opacity-40 touch:h-11"
             >
               Cancel
             </button>
@@ -845,7 +845,7 @@ export function Clipper({ target, otherSeconds, queued, onCancel, onDone }: Prop
               type="button"
               onClick={() => void submit()}
               disabled={!range || busy || tooShort}
-              className="inline-flex h-9 min-w-[120px] items-center justify-center gap-1.5 rounded-xl bg-accent px-4 text-[13px] font-semibold text-accent-ink transition hover:bg-accent-hover disabled:cursor-not-allowed disabled:bg-white/[0.06] disabled:text-white/30"
+              className="inline-flex h-9 min-w-[120px] items-center justify-center gap-1.5 rounded-xl bg-accent px-4 text-[13px] font-semibold text-accent-ink transition hover:bg-accent-hover disabled:cursor-not-allowed disabled:bg-white/[0.06] disabled:text-white/30 touch:h-11"
             >
               {busy ? <Loader2 className="size-3.5 animate-spin" /> : <Scissors className="size-3.5" />}
               {busy ? 'Rendering…' : mode === 'attach' ? 'Attach clip' : 'Save clip'}

@@ -1,38 +1,128 @@
-import { LibraryBig } from 'lucide-react'
+import { useState } from 'react'
+import { Clapperboard, LibraryBig, Sparkles } from 'lucide-react'
 import type { HealthState } from '../hooks/useBackend'
 import { cn } from '../lib/utils'
+import { useClickOutside } from './JobControls'
 import { Tooltip } from './ui'
 
 type Tone = 'ok' | 'warn' | 'bad' | 'idle'
+type PillInfo = { label: string; tone: Tone; tip: string }
 
-function Pill({ label, tone, tip }: { label: string; tone: Tone; tip: string }) {
+const TONE_RANK: Record<Tone, number> = { ok: 0, idle: 1, warn: 2, bad: 3 }
+
+function Dot({ tone }: { tone: Tone }) {
+  return (
+    <span className="relative flex size-1.5 shrink-0">
+      {tone === 'ok' && <span className="absolute inset-0 animate-ping rounded-full bg-accent opacity-40 [animation-duration:2.5s]" />}
+      <span
+        className={cn(
+          'relative size-1.5 rounded-full',
+          tone === 'ok' && 'bg-accent',
+          tone === 'warn' && 'bg-amber-400',
+          tone === 'bad' && 'bg-rose-400',
+          tone === 'idle' && 'bg-white/30',
+        )}
+      />
+    </span>
+  )
+}
+
+const toneCls = (tone: Tone) =>
+  cn(
+    tone === 'ok' && 'border-white/[0.08] bg-white/[0.03] text-white/70',
+    tone === 'warn' && 'border-amber-400/25 bg-amber-400/[0.08] text-amber-200',
+    tone === 'bad' && 'border-rose-400/25 bg-rose-400/[0.08] text-rose-200',
+    tone === 'idle' && 'border-white/[0.06] bg-white/[0.02] text-white/35',
+  )
+
+function Pill({ label, tone, tip }: PillInfo) {
   return (
     <Tooltip side="bottom" align="end" content={tip}>
       <span
         tabIndex={0}
-        className={cn(
-          'inline-flex h-7 items-center gap-1.5 rounded-full border px-2.5 text-[11.5px] font-medium transition-colors',
-          tone === 'ok' && 'border-white/[0.08] bg-white/[0.03] text-white/70',
-          tone === 'warn' && 'border-amber-400/25 bg-amber-400/[0.08] text-amber-200',
-          tone === 'bad' && 'border-rose-400/25 bg-rose-400/[0.08] text-rose-200',
-          tone === 'idle' && 'border-white/[0.06] bg-white/[0.02] text-white/35',
-        )}
+        className={cn('inline-flex h-7 items-center gap-1.5 rounded-full border px-2.5 text-[11.5px] font-medium transition-colors', toneCls(tone))}
       >
-        <span className="relative flex size-1.5">
-          {tone === 'ok' && <span className="absolute inset-0 animate-ping rounded-full bg-accent opacity-40 [animation-duration:2.5s]" />}
-          <span
-            className={cn(
-              'relative size-1.5 rounded-full',
-              tone === 'ok' && 'bg-accent',
-              tone === 'warn' && 'bg-amber-400',
-              tone === 'bad' && 'bg-rose-400',
-              tone === 'idle' && 'bg-white/30',
-            )}
-          />
-        </span>
+        <Dot tone={tone} />
         {label}
       </span>
     </Tooltip>
+  )
+}
+
+/** Small screens: one status dot (worst tone) that opens a popover with every check. */
+function StatusPopover({ pills, mock }: { pills: PillInfo[]; mock: boolean }) {
+  const [open, setOpen] = useState(false)
+  const ref = useClickOutside(open, () => setOpen(false))
+  const worst = pills.reduce<Tone>((w, p) => (TONE_RANK[p.tone] > TONE_RANK[w] ? p.tone : w), 'ok')
+  const issues = pills.filter((p) => p.tone !== 'ok').length
+  return (
+    <div ref={ref} className="relative">
+      <button
+        type="button"
+        data-testid="health-trigger"
+        aria-haspopup="true"
+        aria-expanded={open}
+        aria-label={`System status: ${issues ? `${issues} issue${issues > 1 ? 's' : ''}` : 'all systems ready'}`}
+        onClick={() => setOpen((o) => !o)}
+        className={cn('inline-flex h-8 items-center gap-1.5 rounded-full border px-2.5 text-[11.5px] font-medium transition-colors touch:h-10 touch:px-3', toneCls(worst))}
+      >
+        <Dot tone={worst} />
+        {issues > 0 && <span className="tabular-nums">{issues}</span>}
+      </button>
+      {open && (
+        <div
+          role="status"
+          className="toast-in absolute top-full right-0 z-50 mt-2 w-[min(18rem,calc(100vw-1.5rem))] overflow-hidden rounded-xl border border-white/10 bg-[#18181b]/98 p-1 shadow-2xl shadow-black/70 backdrop-blur"
+        >
+          <div className="px-2.5 pt-1.5 pb-1 text-[10.5px] font-medium tracking-wide text-white/35 uppercase">System status</div>
+          {pills.map((p) => (
+            <div key={p.label} className="flex items-start gap-2.5 rounded-lg px-2.5 py-2">
+              <span className="mt-[5px]">
+                <Dot tone={p.tone} />
+              </span>
+              <div className="min-w-0">
+                <div className="text-[13px] font-medium text-white/85">{p.label}</div>
+                <div className="mt-0.5 text-[11.5px] leading-snug text-white/45">{p.tip}</div>
+              </div>
+            </div>
+          ))}
+          {mock && <div className="border-t border-white/[0.06] px-2.5 py-2 text-[11.5px] text-sky-200/80">Mock mode — renders are simulated</div>}
+        </div>
+      )}
+    </div>
+  )
+}
+
+export type AppView = 'generate' | 'studio'
+
+const VIEWS: Array<{ value: AppView; label: string; icon: typeof Sparkles }> = [
+  { value: 'generate', label: 'Generate', icon: Sparkles },
+  { value: 'studio', label: 'Studio', icon: Clapperboard },
+]
+
+function ViewSwitch({ value, onChange }: { value: AppView; onChange: (v: AppView) => void }) {
+  return (
+    <div role="tablist" aria-label="Workspace" className="flex h-8 items-center rounded-lg border border-white/[0.08] bg-white/[0.03] p-0.5 touch:h-[46px]">
+      {VIEWS.map(({ value: v, label, icon: Icon }) => {
+        const active = v === value
+        return (
+          <button
+            key={v}
+            type="button"
+            role="tab"
+            aria-selected={active}
+            onClick={() => onChange(v)}
+            className={cn(
+              'inline-flex h-full items-center gap-1.5 rounded-md px-2 text-[12.5px] font-medium transition sm:px-2.5',
+              active ? 'bg-white/[0.11] text-white shadow-sm shadow-black/40' : 'text-white/50 hover:bg-white/[0.04] hover:text-white/85',
+            )}
+          >
+            <Icon className={cn('size-3.5', active && 'text-accent')} />
+            {label}
+          </button>
+        )
+      })}
+    </div>
   )
 }
 
@@ -40,14 +130,18 @@ export function TopBar({
   health,
   connected,
   mock,
+  view,
+  onViewChange,
   onOpenAssets,
 }: {
   health: HealthState
   connected: boolean
   mock: boolean
+  view: AppView
+  onViewChange: (v: AppView) => void
   onOpenAssets: () => void
 }) {
-  let pills: Array<{ label: string; tone: Tone; tip: string }>
+  let pills: PillInfo[]
   if (health.status === 'loading') {
     pills = [{ label: 'Connecting…', tone: 'idle', tip: 'Checking backend health' }]
   } else if (health.status === 'offline') {
@@ -62,38 +156,43 @@ export function TopBar({
       { label: 'ComfyUI', tone: h.comfy ? 'ok' : 'warn', tip: h.comfy ? 'Render engine ready' : 'ComfyUI not ready' },
     ]
   }
+  const allPills: PillInfo[] =
+    health.status === 'ok' && !connected ? [{ label: 'Live updates paused', tone: 'idle', tip: 'Reconnecting to /ws…' }, ...pills] : pills
 
   return (
-    <header className="sticky top-0 z-40 flex min-h-14 shrink-0 py-2 items-center justify-between border-b border-white/[0.06] bg-ink/80 px-4 backdrop-blur-xl sm:px-5">
+    <header className="sticky top-0 z-40 flex min-h-14 shrink-0 items-center justify-between border-b border-white/[0.06] bg-ink/80 px-3 pt-[max(0.5rem,env(safe-area-inset-top))] pb-2 backdrop-blur-xl sm:px-5">
       <a href={mock ? '/?mock=1' : '/'} className="flex shrink-0 items-center gap-2.5 rounded-lg" aria-label="H3 Studio home">
         <span className="flex size-7 items-center justify-center rounded-lg bg-accent text-[12px] font-black tracking-tight text-accent-ink shadow-[0_0_24px_-4px_rgb(198_255_61/0.6)]">
           H3
         </span>
-        <span className="text-[15px] font-semibold tracking-tight text-white">
+        <span className="text-[15px] font-semibold tracking-tight text-white max-sm:hidden">
           H3 <span className="text-white/50">Studio</span>
         </span>
         {mock && (
-          <span className="rounded-md border border-sky-400/25 bg-sky-400/10 px-1.5 py-px text-[10px] font-semibold tracking-wide text-sky-200 uppercase">
+          <span className="rounded-md border border-sky-400/25 bg-sky-400/10 px-1.5 py-px text-[10px] font-semibold tracking-wide text-sky-200 uppercase max-sm:hidden">
             Mock
           </span>
         )}
       </a>
-      <nav className="ml-4 mr-auto flex items-center border-l border-white/[0.07] pl-4" aria-label="Studio">
+      <nav className="mr-auto ml-2.5 flex items-center gap-2 border-l border-white/[0.07] pl-2.5 sm:ml-4 sm:pl-4" aria-label="Studio">
+        <ViewSwitch value={view} onChange={onViewChange} />
         <button
           type="button"
           onClick={onOpenAssets}
           aria-haspopup="dialog"
-          className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-white/[0.08] bg-white/[0.03] px-2.5 text-[12.5px] font-medium text-white/75 transition hover:border-white/15 hover:bg-white/[0.07] hover:text-white"
+          aria-label="Assets"
+          title="Assets"
+          className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-white/[0.08] bg-white/[0.03] px-2.5 text-[12.5px] font-medium text-white/75 transition hover:border-white/15 hover:bg-white/[0.07] hover:text-white max-sm:w-8 max-sm:justify-center max-sm:px-0 touch:h-10 max-sm:touch:w-10"
         >
-          <LibraryBig className="size-3.5" />
-          Assets
+          <LibraryBig className="size-3.5 shrink-0" />
+          <span className="max-sm:hidden">Assets</span>
         </button>
       </nav>
-      <div className="ml-3 flex min-w-0 flex-wrap items-center justify-end gap-1.5">
-        {health.status === 'ok' && !connected && (
-          <Pill label="Live updates paused" tone="idle" tip="Reconnecting to /ws…" />
-        )}
-        {pills.map((p) => (
+      <div className="ml-2 lg:hidden">
+        <StatusPopover pills={allPills} mock={mock} />
+      </div>
+      <div className="ml-3 flex min-w-0 flex-wrap items-center justify-end gap-1.5 max-lg:hidden">
+        {allPills.map((p) => (
           <Pill key={p.label} {...p} />
         ))}
       </div>

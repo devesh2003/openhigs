@@ -132,3 +132,34 @@ Typical latency: 1-10 s.
   multi-shot count chosen from the duration (5 s: 3 shots, 8 s: 4, 10 s: 5, 12-15 s: 6; 1 shot when an
   end frame is set). `"writer"` lets the LLM decide freely (the old auto).
 Default `creativity` in the UI becomes `"bold"`.
+
+# Cinematic studio (v3), prefix `/api/studio`
+
+Response shapes are defined in [`studio/frontend/src/cine/types.ts`](../studio/frontend/src/cine/types.ts)
+(`ProjectBundle`, `Scene`, `Clip`, `Subject`, `Take`, ...). Errors are `{"detail": "..."}` with 400/404;
+compile returns 409 `{"detail": {"message", "customClips"}}` when hand-edited briefs would be replaced.
+PATCH bodies deep-merge; a `null` leaf resets that setting to the inherited value.
+
+| Method and path | Purpose |
+|---|---|
+| `GET /options` | Look library (director, genre, era, tempo, camera body, lens, aperture, lighting, palette, movement, framing, emotion), defaults, frame grid, cost table |
+| `GET /projects`, `POST /projects {name}` | List, create (returns `ProjectBundle`) |
+| `GET/PATCH/DELETE /projects/{pid}` | Bundle; patch `{name, config, look, audio}` |
+| `POST /projects/{pid}/subjects`, `PATCH/DELETE /subjects/{sid}` | `@handle`, kind, descriptor, details, assets, voice, pinned |
+| `POST /projects/{pid}/scenes`, `PATCH/DELETE /scenes/{sid}` | Title, prompt, durationS, configOverrides, lookOverrides, shots |
+| `POST /projects/{pid}/scenes/reorder {ids}` | Scene order |
+| `POST /scenes/{sid}/plan {method: llm|heuristic, force}` | Shot plan (then an automatic compile) |
+| `POST /scenes/{sid}/compile {overwriteCustom}` | Clips, routed references, briefs (no GPU) |
+| `GET /scenes/{sid}/estimate` | GPU seconds for unrendered clips, jobs ahead |
+| `POST /scenes/{sid}/render {clipIds?, takes?}` | Queue takes (in-shot clips wait for their predecessor's take) |
+| `POST /scenes/{sid}/stitch {resolution: draft|1080p|2k}` | Assemble the selected takes |
+| `PATCH /clips/{cid} {configOverrides, brief, selectedTake, retention}` | Clip overrides; `brief: null` reverts a hand edit |
+| `POST /clips/{cid}/render`, `DELETE /clips/{cid}` | One clip; delete sequel/prequel clips |
+| `POST /takes/{tid}/sequel|prequel {prompt, seconds}` | Extend a take with an AddGuide-anchored clip |
+| `POST /takes/{tid}/master {resolution}`, `POST /takes/{tid}/cancel`, `DELETE /takes/{tid}` | Take tools |
+
+Takes are jobs with `kind: "clip"`, `scope: "studio"`, `clip_id` and `take`; they and their masters
+arrive on `/ws` as `{"type":"job"}` messages, and any studio change publishes
+`{"type":"studio","project_id","scene_id?"}` (refetch the bundle). `GET /api/jobs` lists generator
+drafts only. Studio renders run at priority 1: generator jobs always go first, and studio batches are
+grouped by checkpoint.

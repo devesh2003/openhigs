@@ -6,6 +6,8 @@ patches inputs by node id and returns ``(api_prompt, output_node_ids)``.
     build_draft(p)   -> draft_ir.json (enhance=True, OpenH3-IR writes the brief)
                         draft_raw.json (enhance=False, core MiniMax H3 nodes only)
     build_upscale(p) -> upscale_ic.json (Open-H3 Regenerate 2K IC refinement of one 124f window)
+    build_clip(p)    -> draft_raw.json with a ready-made brief and MiniMaxH3AddGuide frame anchors
+                        (one cinematic-studio clip)
 
 Invalid requests raise ValueError with a message meant for the job's error field.
 """
@@ -68,6 +70,11 @@ _RAW_REF2VA, _RAW_I2V, _RAW_START, _RAW_END, _RAW_PROMPT = "5", "6", "7", "8", "
 # upscale_ic.json
 _UP_LOAD, _UP_DRAFT, _UP_PROMPT, _UP_COND = "1", "2", "10", "11"
 _UP_UPSCALE, _UP_NOISE, _UP_FINISH, _UP_SAVE = "14", "17", "22", "23"
+# build_clip guide nodes: loader str(160 + i), MiniMaxH3AddGuide str(180 + i).
+_GUIDE_LOADER_BASE, _GUIDE_NODE_BASE = 160, 180
+MAX_GUIDES = _GUIDE_NODE_BASE - _GUIDE_LOADER_BASE
+GUIDE_KINDS = ("video", "image")
+CLIP_MODES = ("ref2va", "fl2va")
 
 _TEMPLATE_CACHE: dict[str, dict] = {}
 
@@ -115,6 +122,135 @@ def build_upscale(p: dict) -> tuple[dict, dict]:
     g[_UP_NOISE]["inputs"]["noise_seed"] = _noise_seed(p)
     g[_UP_SAVE]["inputs"]["filename_prefix"] = _output_prefix(p)
     return g, {"video": _UP_SAVE}
+
+
+def build_clip(p: dict) -> tuple[dict, dict]:
+    """One cinematic-studio clip on the core H3 nodes (draft_raw.json).
+
+    `brief` is the final H3 prompt, used verbatim. mode 'ref2va' renders from references
+    (images / videos / audios); 'fl2va' takes none. `guides` anchor frames or clips of earlier
+    renders at `frame_idx` (negative counts from the end) through chained MiniMaxH3AddGuide nodes.
+    turbo (the 4-step LoRA) is only allowed for fl2va without guides.
+    """
+    brief = _require_str(p, "brief")
+    mode = _choice(p.get("mode"), CLIP_MODES, "mode")
+    frames = _frames(p)
+    width, height = _draft_size(p)
+    try:
+        steps = int(p["steps"])
+    except (KeyError, TypeError, ValueError):
+        raise ValueError(f"steps is a required integer, got {p.get('steps')!r}") from None
+    if steps < 1:
+        raise ValueError(f"steps must be >= 1, got {steps}")
+    turbo = bool(p.get("turbo"))
+    refs = _refs(p)
+    guides = _guides(p, frames)
+    ref_image_size = p.get("ref_image_size")
+    if ref_image_size:
+        _choice(ref_image_size, ("match", "max"), "ref_image_size")
+
+    if turbo and (mode != "fl2va" or guides):
+        raise ValueError("turbo is only available for fl2va clips without guides")
+
+    g = _template("draft_raw.json")
+    g[_RAW_PROMPT]["inputs"]["value"] = brief
+
+    if mode == "ref2va":
+        if not any(refs.values()):
+            raise ValueError("ref2va needs at least one reference picture, clip or sound")
+        files = sum(len(refs[k]) for k in refs) + sum(1 for r in refs["videos"] if r["audio"])
+        if files > MAX_TRAY_FILES:
+            raise ValueError(f"H3 takes at most {MAX_TRAY_FILES} reference files (a clip with its soundtrack "
+                             f"counts as two), got {files}")
+        cond = _RAW_REF2VA
+        g[_RAW_UNET]["inputs"]["unet_name"] = DIT_REF2VA
+        for nid in (_RAW_I2V, _RAW_START, _RAW_END):
+            del g[nid]
+        _add_ref_loaders(g, refs)
+        if ref_image_size:
+            g[cond]["inputs"]["ref_image_size"] = ref_image_size
+    else:
+        if any(refs.values()):
+            raise ValueError("fl2va takes no reference pictures, clips or sounds; use mode ref2va")
+        cond = _RAW_I2V
+        g[_RAW_UNET]["inputs"]["unet_name"] = DIT_FL2VA
+        for nid in (_RAW_REF2VA, _RAW_START, _RAW_END):
+            del g[nid]
+
+    c = g[cond]["inputs"]
+    c["width"], c["height"], c["length"] = width, height, frames
+
+    positive = [cond, 0]
+    for i, guide in enumerate(guides):
+        loader, node = str(_GUIDE_LOADER_BASE + i), str(_GUIDE_NODE_BASE + i)
+        if guide["kind"] == "video":
+            g[loader] = {"class_type": "VHS_LoadVideo", "_meta": {"title": f"Guide clip {i + 1}"},
+                         "inputs": {"video": guide["file"], "force_rate": FPS, "custom_width": 0,
+                                    "custom_height": 0, "frame_load_cap": guide["frames"],
+                                    "skip_first_frames": 0, "select_every_nth": 1, "format": "None"}}
+        else:
+            g[loader] = {"class_type": "LoadImage", "_meta": {"title": f"Guide image {i + 1}"},
+                         "inputs": {"image": guide["file"]}}
+        inputs = {"positive": positive, "vae": [_RAW_VAE, 0], "latent": [cond, 1],
+                  "image": [loader, 0], "frame_idx": guide["frame_idx"]}
+        if guide["audio"]:
+            inputs["audio_vae"] = [_RAW_AUDIO_VAE, 0]
+            inputs["audio"] = [loader, 2]
+        g[node] = {"class_type": "MiniMaxH3AddGuide",
+                   "_meta": {"title": f"Guide {i + 1} at frame {guide['frame_idx']}"}, "inputs": inputs}
+        positive = [node, 0]
+
+    g[_D_GUIDER]["inputs"]["conditioning"] = positive
+    g[_D_SAMPLER]["inputs"]["latent_image"] = [cond, 1]
+    if turbo:
+        g[_D_LORA]["inputs"]["strength_model"] = TURBO_LORA_STRENGTH
+    else:
+        _bypass(g, _D_LORA, [_RAW_UNET, 0])
+    g[_D_SCHED]["inputs"]["steps"] = steps
+    g[_D_NOISE]["inputs"]["noise_seed"] = _noise_seed(p)
+    g[_D_SAVE]["inputs"]["filename_prefix"] = _output_prefix(p)
+    return g, {"video": _D_SAVE, "brief": _D_BRIEF}
+
+
+def _guides(p: dict, frames: int) -> list[dict]:
+    """Normalised build_clip guides: [{'file', 'kind', 'frame_idx', 'frames', 'audio'}]."""
+    out = []
+    raw = p.get("guides") or []
+    if len(raw) > MAX_GUIDES:
+        raise ValueError(f"a clip takes at most {MAX_GUIDES} guides, got {len(raw)}")
+    for i, guide in enumerate(raw):
+        what = f"guides[{i}]"
+        if not isinstance(guide, dict):
+            raise ValueError(f"{what} must be an object")
+        file = str(guide.get("file") or "").strip()
+        if not file:
+            raise ValueError(f"{what} has no file")
+        kind = guide.get("kind")
+        if kind not in GUIDE_KINDS:
+            raise ValueError(f"{what}.kind must be one of {list(GUIDE_KINDS)}, got {kind!r}")
+        try:
+            frame_idx = int(guide["frame_idx"])
+        except (KeyError, TypeError, ValueError):
+            raise ValueError(f"{what}.frame_idx is a required integer, got {guide.get('frame_idx')!r}") from None
+        audio = bool(guide.get("audio"))
+        if kind == "image":
+            if audio:
+                raise ValueError(f"{what} is an image and cannot carry audio")
+            n = 1
+        else:
+            try:
+                n = int(guide["frames"])
+            except (KeyError, TypeError, ValueError):
+                raise ValueError(f"{what}.frames is a required integer for a video guide, "
+                                 f"got {guide.get('frames')!r}") from None
+            if n < 1:
+                raise ValueError(f"{what}.frames must be >= 1, got {n}")
+        start = frames + frame_idx if frame_idx < 0 else frame_idx
+        if start < 0 or start + n > frames:
+            raise ValueError(f"{what} ({n} frame(s) at frame_idx {frame_idx}) does not fit in a "
+                             f"{frames}-frame clip")
+        out.append({"file": file, "kind": kind, "frame_idx": frame_idx, "frames": n, "audio": audio})
+    return out
 
 
 # --------------------------------------------------------------------------- drafts

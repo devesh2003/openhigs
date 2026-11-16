@@ -56,6 +56,9 @@ STUDIO_PORT = int(env("STUDIO_PORT", "8001"))
 MOCK = env_flag("STUDIO_MOCK")
 SLEEP_LLM_DURING_UPSCALE = env_flag("SLEEP_LLM_DURING_UPSCALE")
 KEEP_WORK = env_flag("STUDIO_KEEP_WORK")
+# Optional base URL of another studio sharing the GPU (e.g. http://127.0.0.1:8001): studio batch
+# renders here wait while that studio has queued or running jobs.
+YIELD_TO_URL = env("STUDIO_YIELD_TO").rstrip("/")
 
 DATA_DIR = Path(env("STUDIO_DATA_DIR", str(STUDIO_DIR / "data")))
 UPLOADS_DIR = DATA_DIR / "uploads"

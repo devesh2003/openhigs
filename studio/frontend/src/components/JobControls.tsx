@@ -36,7 +36,7 @@ export function VersionToggle({
             onClick={() => onChange(v.resolution)}
             className={cn(
               'rounded-md font-semibold tabular-nums transition',
-              size === 'sm' ? 'px-1.5 py-0.5 text-[10.5px]' : 'rounded-lg px-2.5 py-1 text-[12px]',
+              size === 'sm' ? 'px-1.5 py-0.5 text-[10.5px] touch:px-2.5 touch:py-1.5 touch:text-[11.5px]' : 'rounded-lg px-2.5 py-1 text-[12px] touch:py-2',
               active ? 'bg-accent text-accent-ink' : 'text-white/60 hover:text-white',
             )}
           >
@@ -78,6 +78,7 @@ export function UpscaleMenu({
   onOpenChange,
   variant = 'icon',
   align = 'right',
+  className,
 }: {
   job: Job
   resolutions: UpscaleResolution[]
@@ -85,6 +86,8 @@ export function UpscaleMenu({
   onOpenChange?: (open: boolean) => void
   variant?: 'icon' | 'button'
   align?: 'left' | 'right'
+  /** Extra classes for the trigger button. */
+  className?: string
 }) {
   const [open, setOpenState] = useState(false)
   const setOpen = (v: boolean) => {
@@ -107,6 +110,7 @@ export function UpscaleMenu({
             ? 'h-8 rounded-lg border-white/[0.08] bg-black/40 px-2 text-[12px] font-medium text-white/80 backdrop-blur hover:border-white/20 hover:bg-white/10 hover:text-white'
             : 'h-9 rounded-xl border-white/10 bg-white/[0.05] px-3 text-[13px] font-medium text-white/85 hover:bg-white/10',
           open && 'border-white/25 bg-white/10 text-white',
+          className,
         )}
       >
         <ArrowUpFromLine className="size-3.5" />
@@ -136,7 +140,7 @@ export function UpscaleMenu({
                   onUpscale(job, r)
                   setOpen(false)
                 }}
-                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[13px] text-white/80 transition hover:bg-white/[0.07] hover:text-white disabled:cursor-default disabled:hover:bg-transparent"
+                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[13px] text-white/80 transition hover:bg-white/[0.07] hover:text-white disabled:cursor-default disabled:hover:bg-transparent touch:py-3"
               >
                 <span className="w-12 font-semibold">{resLabel(r)}</span>
                 <span className="flex-1 text-right text-[11.5px] text-white/40">
@@ -172,9 +176,11 @@ export function UpscaleMenu({
 export function DeleteButton({
   onConfirm,
   variant = 'icon',
+  className,
 }: {
   onConfirm: () => void
   variant?: 'icon' | 'button'
+  className?: string
 }) {
   const [armed, setArmed] = useState(false)
   useEffect(() => {
@@ -203,6 +209,7 @@ export function DeleteButton({
           : variant === 'icon'
             ? 'border-white/[0.08] bg-black/40 text-white/75 hover:border-rose-400/40 hover:bg-rose-500/20 hover:text-rose-200'
             : 'border-white/10 bg-white/[0.05] text-white/70 hover:border-rose-400/40 hover:bg-rose-500/15 hover:text-rose-200',
+        className,
       )}
     >
       <Trash2 className="size-3.5" />

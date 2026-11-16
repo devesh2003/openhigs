@@ -76,6 +76,29 @@ async def run_draft(mgr: "JobManager", job: Job) -> None:
     await finalize_output(mgr, job, dest)
 
 
+async def run_clip(mgr: "JobManager", job: Job) -> None:
+    """A studio take: exercises guide extraction for real, then renders a labelled test video."""
+    from .pipeline import prepare_guides
+
+    x = job.extra
+    mgr.set_progress(job, 0.01, "Uploading references")
+    guides = await prepare_guides(mgr, job)
+    if guides:
+        mgr.set_progress(job, 0.03, f"Anchored {len(guides)} guide clip(s)")
+    steps = int(x.get("steps") or 20)
+    for s in range(1, steps + 1):
+        await asyncio.sleep(6.0 / steps)
+        mgr.set_progress(job, 0.12 + 0.78 * s / steps, f"Sampling {s}/{steps}")
+    mgr.set_progress(job, 0.92, "Decoding")
+    dest = config.OUTPUTS_DIR / f"{job.id}.mp4"
+    tmp = config.WORK_DIR / job.id / "clip.mp4"
+    text = f"{x.get('label', 'clip')}  take {x.get('take', 1)}  seed {job.seed}"
+    await media.mock_draft_video(tmp, job.width or 1344, job.height or 768, job.frames or 124, text,
+                                 config.WORK_DIR / job.id, freq=220 + (job.seed or 0) % 660)
+    tmp.replace(dest)
+    await finalize_output(mgr, job, dest)
+
+
 async def upscale_window(mgr: "JobManager", job: Job, parent: Job, i: int, n: int,
                          src: Path, out: Path) -> None:
     tw, th = job.extra.get("target") or [1920, 1080]

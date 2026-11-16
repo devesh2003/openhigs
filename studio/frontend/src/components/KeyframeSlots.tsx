@@ -5,7 +5,7 @@ import { cn } from '../lib/utils'
 import { ProgressRing } from './ReferencesTray'
 
 const slotBtn =
-  'inline-flex h-7 items-center gap-1 rounded-lg border px-2 text-[11px] font-medium backdrop-blur transition focus-visible:opacity-100'
+  'inline-flex h-7 items-center gap-1 rounded-lg border px-2 text-[11px] font-medium backdrop-blur transition focus-visible:opacity-100 touch:h-10 max-sm:w-10 max-sm:justify-center max-sm:px-0'
 
 function Slot({
   label,
@@ -68,7 +68,7 @@ function Slot({
           className={cn(
             'absolute inset-0 flex flex-col items-center justify-center gap-1.5 transition',
             item &&
-              'bg-black/0 opacity-0 group-focus-within/slot:bg-black/50 group-focus-within/slot:opacity-100 group-hover/slot:bg-black/50 group-hover/slot:opacity-100',
+              'bg-black/0 opacity-0 group-focus-within/slot:bg-black/50 group-focus-within/slot:opacity-100 group-hover/slot:bg-black/50 group-hover/slot:opacity-100 touch:bg-black/40 touch:opacity-100',
           )}
         >
           <span className={cn('text-[11.5px] font-medium', item ? 'text-white/80' : over ? 'text-accent' : 'text-white/45')}>
@@ -82,7 +82,7 @@ function Slot({
               title="Upload to assets"
               className={cn(slotBtn, 'border-white/10 bg-white/[0.06] text-white/70 hover:bg-white/15 hover:text-white')}
             >
-              <UploadIcon className="size-3" /> Upload
+              <UploadIcon className="size-3" /> <span className="max-sm:hidden">Upload</span>
             </button>
             <button
               type="button"
@@ -91,7 +91,7 @@ function Slot({
               title="Choose from assets"
               className={cn(slotBtn, 'border-white/10 bg-white/[0.06] text-white/70 hover:bg-white/15 hover:text-white')}
             >
-              <LibraryBig className="size-3" /> Assets
+              <LibraryBig className="size-3" /> <span className="max-sm:hidden">Assets</span>
             </button>
           </div>
         </div>
@@ -111,7 +111,7 @@ function Slot({
             type="button"
             onClick={onClear}
             aria-label={`Remove ${lower}`}
-            className="absolute top-1.5 right-1.5 flex size-5 items-center justify-center rounded-full bg-black/70 text-white/80 opacity-0 backdrop-blur transition group-hover/slot:opacity-100 hover:bg-white hover:text-black focus-visible:opacity-100"
+            className="absolute top-1.5 right-1.5 flex size-5 items-center justify-center rounded-full bg-black/70 text-white/80 opacity-0 backdrop-blur transition group-hover/slot:opacity-100 hover:bg-white hover:text-black focus-visible:opacity-100 touch:size-8 touch:opacity-100"
           >
             <X className="size-3" />
           </button>

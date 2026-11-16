@@ -42,7 +42,16 @@
   }
 }
 
+/* Touch devices without hover: reveal hover-only controls, enlarge tap targets. */
+@custom-variant touch (@media (hover: none));
+/* Phones (and landscape phones): modals become full-screen sheets. */
+@custom-variant sheet (@media (max-width: 639.98px), (max-height: 520px) and (pointer: coarse));
+
 @layer base {
+  :root {
+    /* Height of the fixed "Powered by" footer, including the home-indicator inset. */
+    --footer-h: calc(1.75rem + env(safe-area-inset-bottom, 0px));
+  }
   html,
   body,
   #root {
@@ -51,10 +60,16 @@
   html {
     color-scheme: dark;
     background: var(--color-ink);
+    -webkit-text-size-adjust: 100%;
+    text-size-adjust: 100%;
   }
   body {
     @apply bg-ink font-sans text-white antialiased;
     font-feature-settings: 'cv11', 'ss01', 'ss03';
+    padding-left: env(safe-area-inset-left, 0px);
+    padding-right: env(safe-area-inset-right, 0px);
+    overflow-x: clip;
+    -webkit-tap-highlight-color: transparent;
   }
   ::selection {
     background: color-mix(in srgb, var(--color-accent) 35%, transparent);
@@ -186,6 +201,34 @@
   input[type='number'].no-spin {
     -moz-appearance: textfield;
     appearance: textfield;
+  }
+
+  @media (pointer: coarse) {
+    .range-accent {
+      height: 32px;
+    }
+    .range-accent::-webkit-slider-thumb {
+      width: 22px;
+      height: 22px;
+      margin-top: -9px;
+    }
+    .range-accent::-moz-range-thumb {
+      width: 22px;
+      height: 22px;
+    }
+  }
+}
+
+/* iOS zooms into focused fields below 16px. Unlayered so it beats text-size utilities. */
+@media (pointer: coarse), (max-width: 639.98px) {
+  input:not([type='checkbox'], [type='radio'], [type='range'], [type='file']),
+  textarea,
+  select {
+    font-size: 16px;
+  }
+  .prompt-metrics {
+    font-size: 16px;
+    line-height: 24px;
   }
 }
 

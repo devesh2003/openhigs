@@ -25,6 +25,8 @@ from .db import Database
 from . import analysis
 from .analysis import VideoAnalyst
 from .jobs import Broadcaster, JobManager, ValidationError, new_id, prepare_generate
+from .cine import routes as cine_routes
+from .cine.service import CineService
 
 config.setup_logging()
 log = logging.getLogger("studio")
@@ -36,6 +38,7 @@ class State:
     bus: Broadcaster
     jobs: JobManager
     analyst: VideoAnalyst
+    cine: CineService
 
 
 state = State()
@@ -108,13 +111,17 @@ async def lifespan(app: FastAPI):
     state.jobs = JobManager(state.db, state.bus, state.comfy)
     state.analyst = VideoAnalyst(state.db)
     state.jobs.analyst = state.analyst
+    state.cine = CineService(state.db, state.jobs, state.bus, _upload_api)
+    cine_routes.bind(state.cine)
     await state.analyst.start()
     await state.jobs.start()
+    await state.cine.start()
     log.info("H3 Studio backend up: mode=%s comfy=%s llm=%s data=%s",
              "MOCK" if config.MOCK else "real", config.COMFY_URL, config.LLM_BASE_URL, config.DATA_DIR)
     try:
         yield
     finally:
+        await state.cine.stop()
         await state.jobs.stop()
         await state.analyst.stop()
         await state.comfy.close()
@@ -374,6 +381,7 @@ async def delete_asset(upload_id: str):
     (config.UPLOADS_DIR / f"{up['id']}.{up['ext']}").unlink(missing_ok=True)
     (config.UPLOADS_DIR / f"{up['id']}_thumb.jpg").unlink(missing_ok=True)
     state.db.delete_upload(upload_id)
+    state.cine.forget_upload(upload_id)
     return {"ok": True}
 
 
@@ -496,6 +504,14 @@ async def list_jobs():
     return {"jobs": state.jobs.list_drafts()}
 
 
+@app.get("/api/queue")
+async def queue_counts():
+    """Counts only (every job kind, studio takes included): used by deploy and GPU-sharing checks."""
+    jobs = list(state.jobs.jobs.values())
+    return {"queued": sum(1 for j in jobs if j.status == "queued"),
+            "running": sum(1 for j in jobs if j.status == "running")}
+
+
 @app.get("/api/jobs/{job_id}")
 async def get_job(job_id: str):
     return state.jobs.to_api(_get_job(job_id))
@@ -521,6 +537,9 @@ async def cancel(job_id: str):
 async def delete(job_id: str):
     await state.jobs.delete(_get_job(job_id))
     return {"ok": True}
+
+
+app.include_router(cine_routes.router)
 
 
 # ---------------------------------------------------------------- websocket

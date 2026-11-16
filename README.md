@@ -130,6 +130,40 @@ habits rather than example shots (no `[Shot N]`, timestamps or quoted lines), un
 Typical times on an H100: a 5 s draft takes about 2-3 min on Fast and 5 min on Standard; a 5 s 2K
 upscale takes several minutes. Jobs run one at a time in a queue.
 
+### Studio (cinematic scenes of any length)
+
+The **Studio** tab (top bar, or `/#studio`) builds whole scenes out of H3 clips. The design is in
+[`docs/cinematic-studios.md`](docs/cinematic-studios.md) (milestones 1-3 are implemented).
+
+1. **Project and cast.** Create a project, then add subjects: `@handles` for characters, products,
+   props, locations, styles and camera-motion clips, each with a short description, canonical identity
+   details (repeated verbatim in every brief), reference images or 2-15 s videos from the asset library,
+   and optionally a voice sample (timbre only).
+2. **Scene.** Write what happens with `@handles`, put locked dialogue right after the speaker
+   (`@maya smiles: @speaks("We only get one shot.")`), and set any length (2-600 s).
+3. **Film setup.** Director, genre, era, tempo, camera body, lens, aperture/focal length, lighting and
+   palette (or custom hex colours). Anything left on *Auto* is chosen once by the planner and shown as
+   "Auto: ...". Options and their phrase templates live in
+   [`studio/backend/workflows/look.json`](studio/backend/workflows/look.json).
+4. **Plan shots.** The local Qwen model writes a timed shot list (framing, one of ~30 camera moves,
+   action, performance, sync sound) respecting the tempo's hold lengths; locked lines are placed
+   verbatim exactly once. Shots stay editable.
+5. **Compile (no GPU).** The clip planner splits the scene into H3 clips on the 17k+5 frame grid
+   (*Auto* minimises seams and cost around a target length; *Fixed* and *Max* are also available, at
+   project, scene or clip level). The router picks at most 9 images / 3 videos / 3 audio per clip
+   (packing extra angles into reference sheets when tight), and the brief compiler renders each clip's
+   H3 brief deterministically with OpenH3-IR's renderer, so subject definitions are identical from clip
+   to clip. Briefs can be hand-edited.
+6. **Render, pick, extend.** Each clip renders N takes (studio renders queue behind generator jobs);
+   pick a take with the number keys. **Add sequel / prequel** continues a take from its last (or into
+   its first) 22 frames with `MiniMaxH3AddGuide`. A shot longer than a clip is split with an in-shot
+   seam anchored the same way.
+7. **Stitch and master.** Stitch trims grid padding and overlaps, crossfades only at in-shot seams and
+   cuts hard elsewhere, at the draft or mastered (1080p/2K, Regenerate-2K-IC) resolution.
+
+Rough cost on an H100: about 6 min per 10 s clip at 25 steps with references; the estimate shown before
+rendering learns from finished takes.
+
 ### The LLM endpoint
 
 ```bash
@@ -186,10 +220,12 @@ comfyui/nodes.lock        pinned ComfyUI + custom node commits
 comfyui/custom_nodes/     h3studio_nodes (exposes the compiled brief to the API)
 llm/                      AWQ quantization script, calibration text, endpoint tests
 studio/backend/           FastAPI orchestrator, job queue, ComfyUI client, workflow builder + templates
-studio/frontend/          React + Vite + Tailwind UI
+studio/backend/app/cine/  cinematic studio: clip planner, shot planner, router, brief compiler, stitcher
+studio/frontend/          React + Vite + Tailwind UI (studio tab in src/cine/)
 deploy/                   service launchers, systemd units, nginx site (templated by setup.sh)
 scripts/healthcheck.sh    health checks
 docs/API.md               studio API contract
+docs/cinematic-studios.md cinematic studio design (scene studio, long video create/edit)
 ```
 
 ## Security notes

@@ -74,7 +74,7 @@ export function AspectPicker({ value, onChange, options }: { value: Aspect; onCh
   return (
     <div>
       <Label>Aspect ratio</Label>
-      <div role="radiogroup" aria-label="Aspect ratio" className="grid grid-cols-7 gap-1.5">
+      <div role="radiogroup" aria-label="Aspect ratio" className="grid grid-cols-4 gap-1.5 sm:grid-cols-7">
         {options.map((a) => {
           const active = a === value
           return (
@@ -122,7 +122,7 @@ export function SeedInput({
       <div className="flex gap-1.5">
         <div
           className={cn(
-            'flex h-9 flex-1 items-center rounded-xl border bg-white/[0.03] px-3 transition focus-within:border-white/20',
+            'flex h-9 min-w-0 flex-1 items-center rounded-xl border bg-white/[0.03] px-3 transition focus-within:border-white/20 touch:h-10',
             locked ? 'border-white/[0.1]' : 'border-white/[0.07]',
           )}
         >
@@ -152,7 +152,7 @@ export function SeedInput({
             )}
           />
         </div>
-        <Tooltip content={locked ? 'Seed locked — click to randomize each run' : 'Lock this seed'}>
+        <Tooltip align="end" content={locked ? 'Seed locked — click to randomize each run' : 'Lock this seed'}>
           <button
             type="button"
             aria-pressed={locked}
@@ -162,19 +162,19 @@ export function SeedInput({
               else onLock(!locked)
             }}
             className={cn(
-              'flex size-9 items-center justify-center rounded-xl border transition',
+              'flex size-9 items-center justify-center rounded-xl border transition touch:size-10',
               locked ? 'border-accent/40 bg-accent/10 text-accent' : 'border-white/[0.07] bg-white/[0.03] text-white/50 hover:text-white',
             )}
           >
             {locked ? <Lock className="size-4" /> : <LockOpen className="size-4" />}
           </button>
         </Tooltip>
-        <Tooltip content="Roll a new seed">
+        <Tooltip align="end" content="Roll a new seed">
           <button
             type="button"
             aria-label="Roll random seed"
             onClick={onRoll}
-            className="flex size-9 items-center justify-center rounded-xl border border-white/[0.07] bg-white/[0.03] text-white/50 transition hover:rotate-12 hover:text-white active:scale-95"
+            className="flex size-9 items-center justify-center rounded-xl border border-white/[0.07] bg-white/[0.03] text-white/50 transition hover:rotate-12 hover:text-white active:scale-95 touch:size-10"
           >
             <Dices className="size-4" />
           </button>
@@ -209,13 +209,13 @@ export function ShotsControl({ value, onChange, showWriter = true }: { value: Sh
         options={options}
       />
       {mode === 'fixed' && (
-        <div className="animate-fade-in mt-2 flex h-9 items-center rounded-xl border border-white/[0.07] bg-white/[0.03] p-1">
+        <div className="animate-fade-in mt-2 flex h-9 items-center rounded-xl border border-white/[0.07] bg-white/[0.03] p-1 touch:h-11">
           <button
             type="button"
             onClick={() => onChange(Math.max(1, count - 1))}
             disabled={count <= 1}
             aria-label="Fewer shots"
-            className="flex size-7 items-center justify-center rounded-lg text-white/60 transition hover:bg-white/[0.07] hover:text-white disabled:opacity-30"
+            className="flex size-7 items-center justify-center rounded-lg text-white/60 transition hover:bg-white/[0.07] hover:text-white disabled:opacity-30 touch:size-9"
           >
             <Minus className="size-3.5" />
           </button>
@@ -227,7 +227,7 @@ export function ShotsControl({ value, onChange, showWriter = true }: { value: Sh
             onClick={() => onChange(Math.min(10, count + 1))}
             disabled={count >= 10}
             aria-label="More shots"
-            className="flex size-7 items-center justify-center rounded-lg text-white/60 transition hover:bg-white/[0.07] hover:text-white disabled:opacity-30"
+            className="flex size-7 items-center justify-center rounded-lg text-white/60 transition hover:bg-white/[0.07] hover:text-white disabled:opacity-30 touch:size-9"
           >
             <Plus className="size-3.5" />
           </button>

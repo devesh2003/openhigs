@@ -242,6 +242,7 @@ step_studio() {
   (cd "$H3_ROOT/studio/frontend" && npm ci --no-audit --no-fund --loglevel=error && npm run build --silent)
   mkdir -p "$H3_ROOT/studio/data"/{uploads,outputs,work}
   (cd "$b" && venv/bin/python -m unittest discover -s workflows/tests -p "test_*.py" 2>&1 | tail -1)
+  (cd "$b" && STUDIO_DATA_DIR="$(mktemp -d)" venv/bin/python -m unittest discover -s tests -p "test_*.py" 2>&1 | tail -1)
 }
 
 # ---------------------------------------------------------------------------------------------------

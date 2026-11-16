@@ -21,3 +21,8 @@ dist/
 __pycache__/
 *.pyc
 .DS_Store
+
+# cinematic studio dev instances
+/studio/data-dev/
+/studio/data-real/
+.env.real

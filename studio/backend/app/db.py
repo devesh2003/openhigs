@@ -72,6 +72,19 @@ CREATE TABLE IF NOT EXISTS uploads (
 );
 """
 
+# Cinematic studio documents: one JSON blob per row, keyed by id, grouped by parent id.
+DOC_TABLES = ("cine_projects", "cine_subjects", "cine_scenes", "cine_clips")
+DOC_SCHEMA = "".join(f"""
+CREATE TABLE IF NOT EXISTS {t} (
+    id TEXT PRIMARY KEY,
+    parent_id TEXT,
+    data TEXT NOT NULL,
+    created_at REAL NOT NULL,
+    updated_at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS {t}_parent ON {t}(parent_id, created_at);
+""" for t in DOC_TABLES)
+
 
 class Database:
     def __init__(self, path: Path):
@@ -82,6 +95,7 @@ class Database:
         self._conn.execute("PRAGMA journal_mode=WAL")
         self._conn.execute("PRAGMA synchronous=NORMAL")
         self._conn.executescript(SCHEMA)
+        self._conn.executescript(DOC_SCHEMA)
         have = {r["name"] for r in self._conn.execute("PRAGMA table_info(uploads)")}
         for col, decl in UPLOAD_MIGRATIONS.items():
             if col not in have:
@@ -161,3 +175,34 @@ class Database:
     def delete_upload(self, upload_id: str) -> None:
         with self._lock:
             self._conn.execute("DELETE FROM uploads WHERE id = ?", (upload_id,))
+
+    # documents (cinematic studio)
+    def doc_put(self, table: str, doc_id: str, parent_id: str | None, data: dict[str, Any], now: float) -> None:
+        assert table in DOC_TABLES
+        with self._lock:
+            self._conn.execute(
+                f"INSERT INTO {table} (id, parent_id, data, created_at, updated_at) VALUES (?, ?, ?, ?, ?) "
+                "ON CONFLICT(id) DO UPDATE SET parent_id = excluded.parent_id, data = excluded.data, "
+                "updated_at = excluded.updated_at",
+                (doc_id, parent_id, json.dumps(data, ensure_ascii=False), now, now),
+            )
+
+    def doc_get(self, table: str, doc_id: str) -> dict[str, Any] | None:
+        assert table in DOC_TABLES
+        with self._lock:
+            row = self._conn.execute(f"SELECT data FROM {table} WHERE id = ?", (doc_id,)).fetchone()
+        return json.loads(row["data"]) if row else None
+
+    def doc_list(self, table: str, parent_id: str | None = None) -> list[dict[str, Any]]:
+        assert table in DOC_TABLES
+        query, args = f"SELECT data FROM {table}", ()
+        if parent_id is not None:
+            query, args = query + " WHERE parent_id = ?", (parent_id,)
+        with self._lock:
+            rows = self._conn.execute(query + " ORDER BY created_at", args).fetchall()
+        return [json.loads(r["data"]) for r in rows]
+
+    def doc_delete(self, table: str, doc_id: str) -> None:
+        assert table in DOC_TABLES
+        with self._lock:
+            self._conn.execute(f"DELETE FROM {table} WHERE id = ?", (doc_id,))
