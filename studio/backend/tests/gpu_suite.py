@@ -72,10 +72,11 @@ def frame(video: Path, at: float, dst: Path) -> Path:
     return dst
 
 
-def scene_cuts(video: Path, threshold: float = 12.0) -> list[float]:
-    p = subprocess.run(["ffmpeg", "-v", "info", "-i", str(video), "-vf", f"scdet=threshold={threshold}", "-an",
-                        "-f", "null", "-"], capture_output=True, text=True)
-    return [round(float(t), 3) for t in re.findall(r"lavfi\.scd\.time: ([0-9.]+)", p.stderr)]
+def scene_cuts(video: Path, threshold: float = 8.0) -> list[float]:
+    p = subprocess.run(["ffmpeg", "-v", "info", "-i", str(video), "-vf",
+                        f"scdet=threshold={threshold},metadata=mode=print", "-an", "-f", "null", "-"],
+                       capture_output=True, text=True)
+    return [round(float(t), 3) for t in re.findall(r"lavfi\.scd\.time=([0-9.]+)", p.stderr)]
 
 
 def frame_diff(video: Path, at: float) -> float:

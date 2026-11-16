@@ -854,6 +854,12 @@ class CineService:
         base = (anchor.get("shots") or [{}])[-1 if kind == "sequel" else 0]
         text = (prompt or "").strip() or ("The action continues naturally from this moment."
                                           if kind == "sequel" else "The moments leading up to this one unfold.")
+        if kind == "prequel":
+            # H3 honours the anchored head but cuts to it unless the shot is written to arrive there.
+            framing = looklib.framing_phrase(base.get("framing")) or "the same framing"
+            arrival = (base.get("action") or "").strip().rstrip(".")
+            text = (f"{text.rstrip('.')}. In one continuous take the camera settles into {framing}, ending exactly "
+                    f"where the next shot opens" + (f": {arrival[0].lower() + arrival[1:]}." if arrival else "."))
         shot = {"idx": 0, "startS": 0.0, "framing": base.get("framing", "medium"),
                 "movement": base.get("movement", "static"), "camera": base.get("camera"),
                 "subjects": list(base.get("subjects") or []), "action": text, "performance": [], "dialogue": [],
