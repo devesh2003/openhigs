@@ -264,7 +264,7 @@ export function InpaintView({ config, jobs, versions, loading, loadError, onPick
           }}
         >
           <section>
-            <Label hint={source ? `${formatSeconds(duration, 1)} s · ${source.width}×${source.height}` : undefined}>1 · Video</Label>
+            <Label hint={source ? `${formatSeconds(duration, 1)} s · ${source.width}×${source.height}` : undefined}>Video</Label>
             {!source ? (
               <button type="button" onClick={pickSource} className="flex w-full flex-col items-center justify-center gap-2 rounded-2xl border border-dashed border-white/[0.12] bg-white/[0.015] px-4 py-8 text-[12.5px] text-white/55 transition hover:border-white/25 hover:text-white">
                 <Film className="size-5" />
@@ -323,7 +323,7 @@ export function InpaintView({ config, jobs, versions, loading, loadError, onPick
 
           {source && (
             <section>
-              <Label hint={`${formatSeconds(range[0], 1)}–${formatSeconds(range[1], 1)} s · ${formatSeconds(len, 1)} s`}>2 · Part of the video</Label>
+              <Label hint={`${formatSeconds(range[0], 1)}–${formatSeconds(range[1], 1)} s · ${formatSeconds(len, 1)} s`}>Part of the video</Label>
               <div className="space-y-1.5">
                 <label className="flex items-center gap-2 text-[11.5px] text-white/45">
                   <span className="w-9">Start</span>
@@ -362,7 +362,7 @@ export function InpaintView({ config, jobs, versions, loading, loadError, onPick
           )}
 
           <section>
-            <Label hint={refs.length ? 'Type @name in the prompt' : 'Optional'}>3 · Character or object</Label>
+            <Label hint={refs.length ? 'Type @name in the prompt' : 'Optional'}>Character or object</Label>
             <div className="flex flex-wrap gap-2">
               {refs.map((r) => (
                 <div key={r.asset.id} className="group relative w-20">
@@ -385,7 +385,7 @@ export function InpaintView({ config, jobs, versions, loading, loadError, onPick
           </section>
 
           <section>
-            <Label>4 · What appears in the painted area</Label>
+            <Label>What appears in the painted area</Label>
             <textarea
               id="inpaint-prompt"
               value={prompt}

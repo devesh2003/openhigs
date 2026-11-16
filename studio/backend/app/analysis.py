@@ -9,11 +9,14 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import io
 import logging
 import time
+from pathlib import Path
 from typing import Any
 
 import httpx
+from PIL import Image
 
 from . import config, hosted, media, settings
 
@@ -191,6 +194,41 @@ class VideoAnalyst:
         return (f"Overview: a test clip ({d:.1f} s).\nTimeline:\n- 00:00.0-{int(d // 60):02d}:{d % 60:04.1f} "
                 "medium shot; colour bars and a moving gradient line; Static Shot.\nSubjects: test pattern.\n"
                 "Setting and light: flat synthetic image.\nOn-screen text: none.\nPace: steady.")
+
+
+IDENTITY_PROMPT = (
+    "Describe the main person or object in this reference picture for a video model that must draw the same "
+    "identity. One line: a short noun phrase first (for example 'a young woman' or 'a red ceramic mug'), then a "
+    "comma and the identifying details: hair, face, skin tone, build, clothing, colours, materials. Only what "
+    "is visible; no pose, background, brands or speculation. Under 45 words.")
+
+
+async def describe_identity(path: Path) -> str | None:
+    """'a young woman, long wavy red hair, ...' for a reference picture, from the local vision model."""
+    if config.MOCK:
+        return None
+    img = Image.open(path).convert("RGB")
+    img.thumbnail((768, 768))
+    buf = io.BytesIO()
+    img.save(buf, "JPEG", quality=88)
+    body = {"model": config.LLM_MODEL, "temperature": 0.1, "max_tokens": 160,
+            "chat_template_kwargs": {"enable_thinking": False},
+            "messages": [{"role": "user", "content": [
+                {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode()}},
+                {"type": "text", "text": IDENTITY_PROMPT}]}]}
+    headers = {"Authorization": f"Bearer {config.LLM_API_KEY}"} if config.LLM_API_KEY else {}
+    try:
+        async with httpx.AsyncClient(timeout=120.0) as client:
+            r = await client.post(f"{config.LLM_BASE_URL}/chat/completions", json=body, headers=headers)
+        if r.status_code != 200:
+            raise RuntimeError(f"HTTP {r.status_code}")
+        text = (r.json()["choices"][0]["message"].get("content") or "").strip().strip('"').rstrip(".")
+        if text.split(" ", 1)[0] in ("A", "An", "The"):
+            text = text[0].lower() + text[1:]
+        return text[:300] or None
+    except Exception as e:
+        log.warning("identity description of %s failed: %s", path.name, e)
+        return None
 
 
 def context_block(items: list[tuple[str, float | None, str]]) -> str:

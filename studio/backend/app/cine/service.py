@@ -43,6 +43,12 @@ class Conflict(Exception):
         self.message, self.custom = message, custom
 
 
+def described(subjects: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Subjects with an empty descriptor take the vision model's description of their picture."""
+    return [{**s, "descriptor": s["autoDescriptor"]} if not (s.get("descriptor") or "").strip() and s.get("autoDescriptor")
+            else s for s in subjects]
+
+
 def _sig(*parts: Any) -> str:
     return hashlib.sha256(json.dumps(parts, sort_keys=True, default=str).encode()).hexdigest()[:16]
 
@@ -432,6 +438,23 @@ class CineService:
 
     # ------------------------------------------------------------ plan
 
+    async def _describe_subjects(self, scene: dict[str, Any], subjects: list[dict[str, Any]]) -> None:
+        """Subjects the scene uses that have a picture but no descriptor get one from the vision model
+        (saved as autoDescriptor), so their brief line names a look instead of a handle."""
+        from .. import analysis
+        used = {s["handle"] for s in shotlib.relevant_subjects(scene, subjects)}
+        for s in subjects:
+            if s["handle"] not in used or s["kind"] not in ("character", "product", "prop") or (s.get("descriptor") or "").strip():
+                continue
+            hero = next((self.db.get_upload(a) for a in s.get("assets") or []
+                         if (self.db.get_upload(a) or {}).get("kind") == "image"), None)
+            if not hero or s.get("autoFor") == hero["id"]:
+                continue
+            text = await analysis.describe_identity(config.UPLOADS_DIR / f"{hero['id']}.{hero['ext']}")
+            if text:
+                s["autoDescriptor"], s["autoFor"] = text, hero["id"]
+                self.store.save_subject(s)
+
     async def _motion_notes(self, motion: dict[str, Any], subjects: list[dict[str, Any]],
                             uploads: dict[str, dict[str, Any]]) -> str:
         """What each performed motion video shows, timestamped, so the shots describe those moves."""
@@ -487,6 +510,9 @@ class CineService:
                     warnings.append(f"@{h} is mentioned but no character is said to perform it; write "
                                     f"\"@name and @name do @{h}\".")
             try:
+                if method == "llm":
+                    await self._describe_subjects(scene, subjects)
+                subjects = described(subjects)
                 motion_notes = await self._motion_notes(motion, subjects, uploads) if method == "llm" else ""
                 result = await shotlib.plan_scene(scene, look, subjects, audio, method, context, continuous,
                                                   motion=motion, motion_notes=motion_notes)
@@ -528,7 +554,7 @@ class CineService:
 
     def _context(self, scene: dict[str, Any]) -> dict[str, Any]:
         project = self.store.project(scene["project_id"])
-        subjects = self.store.subjects(project["id"])
+        subjects = described(self.store.subjects(project["id"]))
         look = shotlib.effective_look(resolve_look(project, scene), project.get("resolvedLook") or {})
         look = shotlib.effective_look(look, (scene.get("plan") or {}).get("resolvedLook") or {})
         uploads = {}
