@@ -369,8 +369,7 @@ async def plan_scene(scene: dict[str, Any], look: dict[str, Any], subjects: list
         system = f"{SYSTEM}\n\n{CONTINUOUS_RULES}" if continuous else SYSTEM
         raw = await chat_json(system, _user_prompt(scene, look, relevant, audio, auto_fields, context, continuous),
                               _schema([s["handle"] for s in relevant], auto_fields), name="shot_plan",
-                              thinking=settings.thinking("planner"), gemini_model=settings.gemini_model(),
-                              gemini_effort=settings.gemini_effort("planner"))
+                              thinking=settings.thinking("planner"), remote=settings.remote("planner"))
     else:
         raw = heuristic_plan(scene, look, relevant, audio, auto_fields, continuous)
     out = normalize(raw, scene, look, relevant, auto_fields, continuous)

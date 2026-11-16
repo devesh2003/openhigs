@@ -19,7 +19,7 @@ from fastapi.staticfiles import StaticFiles
 from PIL import Image
 from pydantic import BaseModel, Field
 
-from . import config, gemini, media, settings
+from . import config, hosted, media, settings
 from .comfy import ComfyClient
 from .db import Database
 from . import analysis
@@ -94,11 +94,11 @@ class Health:
                 str(d.get("type", "")).lower() == "cuda" for d in (stats.get("devices") or []))
             result = {"comfy": stats is not None, "llm": llm, "gpu": fabric and cuda, "llm_model": "qwen",
                       "llm_local": llm}
-            gm = settings.gemini_model()
-            if gm and not config.MOCK:
-                # Gemini answers first and the local model backs it up, so either one keeps the LLM up.
-                remote = await gemini.reachable()
-                result.update(llm_model=gm, llm_remote=remote, llm=remote or llm)
+            target = settings.remote("generate")
+            if target and not config.MOCK:
+                # The hosted model answers first and the local one backs it up, so either keeps the LLM up.
+                remote = await hosted.reachable(target)
+                result.update(llm_model=target["id"], llm_remote=remote, llm=remote or llm)
             self._cache = (time.monotonic(), result)
             return result
 

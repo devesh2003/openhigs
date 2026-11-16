@@ -19,7 +19,14 @@ services=(openhigs-studio)
 cpy="$H3_ROOT/ComfyUI/venv/bin/python"
 if [ -x "$cpy" ]; then
   # ComfyUI imports the OpenH3-IR backend once, so a newly applied patch needs its restart too.
-  if "$cpy" "$H3_ROOT/deploy/patch_h3ir.py" "$("$cpy" -c 'import h3ir, os; print(os.path.dirname(h3ir.__file__))')/backend.py" | grep -q ': patched$'; then
+  hb="$("$cpy" -c 'import h3ir, os; print(os.path.dirname(h3ir.__file__))')/backend.py"
+  if ! out="$("$cpy" "$H3_ROOT/deploy/patch_h3ir.py" "$hb" 2>&1)"; then
+    # an older patch with no pristine copy beside it: start again from the released file
+    uv pip install --python "$cpy" -q --reinstall --no-deps "open-h3-ir==0.4.1"
+    out="$("$cpy" "$H3_ROOT/deploy/patch_h3ir.py" "$hb")"
+  fi
+  echo "$out"
+  if echo "$out" | grep -q ': patched$'; then
     services+=(openhigs-comfyui)
   fi
 fi

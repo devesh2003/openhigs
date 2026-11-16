@@ -12,7 +12,7 @@ from typing import Any
 
 import httpx
 
-from .. import config, gemini
+from .. import config, hosted
 
 log = logging.getLogger("studio.cine.llm")
 
@@ -51,27 +51,30 @@ def _parse(text: str) -> dict[str, Any]:
 
 
 async def chat_json(system: str, user: str, schema: dict[str, Any], *, name: str, thinking: bool = False,
-                    gemini_model: str | None = None, gemini_effort: str = "low",
+                    remote: dict[str, Any] | None = None,
                     max_tokens: int = 4000, temperature: float = 0.5, timeout: float = 240.0) -> dict[str, Any]:
-    """`gemini_model` sends the call to Gemini first (schema and reasoning together are fine there);
-    when Gemini stays busy or fails, the local model answers instead."""
+    """`remote` (settings.remote) sends the call to a hosted model first, where schema and reasoning
+    work together; when it stays busy or fails, the local model answers instead."""
     messages = [{"role": "system", "content": system}, {"role": "user", "content": user}]
-    if gemini_model:
-        # Gemini refuses schemas this size for constrained decoding ("too many states"), so it gets
-        # JSON mode with the schema in the prompt, and the answer is checked here.
-        body = {"model": gemini_model, "temperature": temperature, "max_tokens": max_tokens + 28000,
-                "reasoning_effort": gemini_effort, "response_format": {"type": "json_object"},
-                "messages": [{"role": "system", "content": f"{system}\n\nReply with one JSON object matching "
-                                                           f"this JSON schema:\n{json.dumps(schema)}"},
-                             messages[1]]}
+    if remote:
+        body = {"temperature": temperature, "max_tokens": max_tokens + 28000, "messages": messages}
+        if remote.get("strict"):
+            body["response_format"] = {"type": "json_schema",
+                                       "json_schema": {"name": name, "schema": schema, "strict": True}}
+        else:
+            # Gemini refuses schemas this size for constrained decoding ("too many states"), so it gets
+            # JSON mode with the schema in the prompt, and the answer is checked here.
+            body["response_format"] = {"type": "json_object"}
+            body["messages"] = [{"role": "system", "content": f"{system}\n\nReply with one JSON object matching "
+                                                              f"this JSON schema:\n{json.dumps(schema)}"}, messages[1]]
         try:
-            data = _parse(await gemini.chat(body, timeout * 2))
+            data = _parse(await hosted.chat(remote, body, timeout * 2))
             missing = [k for k in schema.get("required", []) if k not in data]
             if not missing:
                 return data
-            log.warning("%s: Gemini answer lacks %s; using the local model", name, missing)
-        except (gemini.GeminiError, LLMError) as e:
-            log.warning("%s: Gemini %s failed (%s); using the local model", name, gemini_model, e)
+            log.warning("%s: %s answer lacks %s; using the local model", name, remote["label"], missing)
+        except (hosted.HostedError, LLMError) as e:
+            log.warning("%s: %s failed (%s); using the local model", name, remote["label"], e)
     if thinking:
         body = {
             "model": config.LLM_MODEL, "temperature": temperature,

@@ -432,8 +432,11 @@ export type Effort = 'low' | 'medium' | 'high'
 export interface LlmModelOption {
   id: string
   label: string
-  provider: 'qwen' | 'gemini'
+  provider: 'qwen' | 'gemini' | 'azure'
+  group: string // "This GPU", "Google", "Azure"
   available: boolean
+  video: boolean // can watch reference videos
+  efforts: Record<'off' | Effort, string> | null // reasoning_effort sent per level (null: local Qwen)
 }
 export interface Settings {
   llm: { model: string; effort: Effort; thinking: Record<ThinkingUse, boolean> }

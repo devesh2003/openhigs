@@ -203,12 +203,13 @@ async def run_draft(mgr: "JobManager", job: Job) -> None:
         "output_prefix": f"h3studio/{job.id}",
         "effort": "max" if settings.thinking("generate") else "standard",
     }
-    gemini_model = settings.gemini_model()
-    if gemini_model:
-        # The patched OpenH3-IR backend reads the reasoning level from the URL fragment and falls back
-        # to the local model (its H3IR_LLM_* environment) when Gemini stays busy.
-        spec["llm"] = {"url": f"{config.GEMINI_BASE_URL}/openai#effort={settings.get()['llm']['effort']}",
-                       "model": gemini_model, "key": config.GEMINI_API_KEY}
+    remote = settings.remote("generate")
+    if remote:
+        # The patched OpenH3-IR backend (deploy/patch_h3ir.py) reads how to talk to this model from the
+        # URL fragment and falls back to the local model (its H3IR_LLM_* environment) when it fails.
+        flags = "".join(f"&{q}=1" for q in ("mct", "notemp", "nostop") if remote.get(q))
+        spec["llm"] = {"url": f"{remote['base_url']}#think={remote['think']}&nothink={remote['nothink']}{flags}",
+                       "model": remote["id"], "key": remote["key"]}
     if spec["enhance"] and not await _llm_reachable():
         log.warning("job %s: LLM endpoint unreachable, rendering with the raw prompt", job.id)
         spec["enhance"] = False

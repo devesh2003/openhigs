@@ -15,7 +15,7 @@ from typing import Any
 
 import httpx
 
-from . import config, gemini, media, settings
+from . import config, hosted, media, settings
 
 log = logging.getLogger("studio.analysis")
 
@@ -149,16 +149,16 @@ class VideoAnalyst:
         finally:
             proxy.unlink(missing_ok=True)
 
-        model = settings.gemini_model()
-        if model:
+        remote = settings.remote("analysis")
+        if remote and remote["provider"] == "gemini":  # the only hosted API here that takes video
             try:
-                text = await gemini.generate(
-                    model, SYSTEM, [{"inline_data": {"mime_type": "video/mp4", "data": video_b64}},
-                                    {"text": USER.format(seconds=float(up["duration_s"]))}],
-                    effort=settings.gemini_effort("analysis"), max_tokens=24000, temperature=0.2)
+                text = await hosted.gemini_video(
+                    remote, SYSTEM, [{"inline_data": {"mime_type": "video/mp4", "data": video_b64}},
+                                     {"text": USER.format(seconds=float(up["duration_s"]))}],
+                    max_tokens=24000, temperature=0.2)
                 return text[:MAX_CHARS]
-            except gemini.GeminiError as e:
-                log.warning("Gemini %s could not analyse %s (%s); using the local model", model, up["id"], e)
+            except hosted.HostedError as e:
+                log.warning("%s could not analyse %s (%s); using the local model", remote["label"], up["id"], e)
 
         thinking = settings.thinking("analysis")
         body = {

@@ -44,40 +44,50 @@ function LlmControls({ state }: { state: LlmState }) {
   const s = state.settings
   if (!s) return <div className="px-2.5 py-2 text-[11.5px] text-white/40">{state.error ?? (isMock ? 'Not available in mock mode' : 'Loading…')}</div>
   const model = s.options.models.find((m) => m.id === s.llm.model)
-  const gemini = model?.provider === 'gemini'
+  const hosted = !!model?.efforts
   const section = 'flex items-center gap-1.5 px-1.5 pt-2 pb-1 text-[10.5px] font-medium tracking-wide text-white/35 uppercase'
+  const groups = [...new Set(s.options.models.map((m) => m.group))]
   return (
     <div className="px-1 pb-1">
       <div className={section}>
         <Cpu className="size-3" /> Model
       </div>
-      <div role="radiogroup" aria-label="LLM model" className="space-y-0.5 px-0.5">
-        {s.options.models.map((m) => {
-          const active = m.id === s.llm.model
-          return (
-            <button
-              key={m.id}
-              type="button"
-              role="radio"
-              aria-checked={active}
-              disabled={!m.available}
-              onClick={() => !active && void state.patch({ model: m.id })}
-              className={cn(
-                'flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-[12.5px] transition touch:min-h-10',
-                active ? 'bg-white/[0.09] text-white' : 'text-white/60 hover:bg-white/[0.04] hover:text-white/85',
-                !m.available && 'opacity-40',
-              )}
-            >
-              <span className={cn('size-3 shrink-0 rounded-full border', active ? 'border-accent bg-accent' : 'border-white/30')} />
-              <span className="min-w-0 flex-1 truncate">{m.label}</span>
-              <span className="text-[10.5px] text-white/35">{m.provider === 'gemini' ? 'cloud' : 'this GPU'}</span>
-            </button>
-          )
-        })}
+      <div role="radiogroup" aria-label="LLM model" className="px-0.5">
+        {groups.map((g) => (
+          <div key={g} className="pb-0.5">
+            <div className="px-2 pt-1 pb-0.5 text-[10px] font-medium text-white/30">{g}</div>
+            {s.options.models
+              .filter((m) => m.group === g)
+              .map((m) => {
+                const active = m.id === s.llm.model
+                return (
+                  <button
+                    key={m.id}
+                    type="button"
+                    role="radio"
+                    aria-checked={active}
+                    disabled={!m.available}
+                    title={m.available ? undefined : 'No API key for this provider in .env'}
+                    onClick={() => !active && void state.patch({ model: m.id })}
+                    className={cn(
+                      'flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-[12.5px] transition touch:min-h-10',
+                      active ? 'bg-white/[0.09] text-white' : 'text-white/60 hover:bg-white/[0.04] hover:text-white/85',
+                      !m.available && 'opacity-40',
+                    )}
+                  >
+                    <span className={cn('size-3 shrink-0 rounded-full border', active ? 'border-accent bg-accent' : 'border-white/30')} />
+                    <span className="min-w-0 flex-1 truncate">{m.label}</span>
+                  </button>
+                )
+              })}
+          </div>
+        ))}
       </div>
-      {gemini && (
+      {hosted && (
         <p className="px-2 pt-1 text-[11px] leading-snug text-white/40">
-          Free tier: about 5 requests a minute. When Gemini is busy or over quota, the local Qwen model answers instead.
+          {model?.provider === 'gemini' ? 'Free tier: about 5 requests a minute. ' : ''}
+          When {model?.label} is busy or fails, the local Qwen model answers instead.
+          {!model?.video && ' Reference videos are always watched by Qwen (this model takes no video).'}
         </p>
       )}
       <div className={section}>
@@ -92,7 +102,9 @@ function LlmControls({ state }: { state: LlmState }) {
           options={s.options.efforts.map((e) => ({ value: e, label: EFFORT_LABEL[e] }))}
         />
         <p className="px-1 pt-1 text-[11px] leading-snug text-white/40">
-          {gemini ? 'How hard Gemini reasons where thinking is on below.' : 'Qwen thinks or not, with no levels; the effort applies when a Gemini model is selected.'}
+          {hosted && model?.efforts
+            ? `${model.label} gets reasoning_effort “${model.efforts[s.llm.effort]}” where thinking is on below, “${model.efforts.off}” elsewhere.`
+            : 'Qwen thinks or not, with no levels; the effort applies to the hosted models.'}
         </p>
       </div>
       <div className={section}>Think for</div>

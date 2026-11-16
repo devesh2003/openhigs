@@ -53,8 +53,33 @@ LLM_BASE_URL = env("LLM_BASE_URL", "http://127.0.0.1:8000/v1").rstrip("/")
 LLM_ROOT_URL = LLM_BASE_URL[: -len("/v1")] if LLM_BASE_URL.endswith("/v1") else LLM_BASE_URL
 GEMINI_API_KEY = env("GEMINI_API_KEY")
 GEMINI_BASE_URL = env("GEMINI_BASE_URL", "https://generativelanguage.googleapis.com/v1beta").rstrip("/")
-# Selectable from the LLM status card (settings.llm.model); "qwen" is the local vLLM model above.
-GEMINI_MODELS = (("gemini-3.8-flash", "Gemini 3.8 Flash"), ("gemini-3.5-flash", "Gemini 3.5 Flash"))
+AZURE_API_KEY = env("AZURE_API_KEY")
+AZURE_OPENAI_BASE_URL = env("AZURE_OPENAI_BASE_URL").rstrip("/")
+
+# OpenAI-compatible endpoints for the hosted models: (base URL, key).
+PROVIDERS = {
+    "gemini": (f"{GEMINI_BASE_URL}/openai", GEMINI_API_KEY),
+    "azure": (AZURE_OPENAI_BASE_URL, AZURE_API_KEY),
+}
+# Hosted models selectable from the LLM status card ("qwen", the local vLLM model, is always there).
+# efforts: reasoning_effort sent for each UI level; "off" is what a call without thinking sends (each
+# model accepts a different set, measured against the endpoint). Quirks, also measured:
+#   mct: wants max_completion_tokens instead of max_tokens; notemp: only the default temperature;
+#   nostop: rejects `stop`; strict: honours json_schema for the planner's schema; video: the studio
+#   can send it a reference video (Gemini's native API).
+REMOTE_MODELS: tuple[dict, ...] = (
+    {"id": "gemini-3.8-flash", "label": "Gemini 3.8 Flash", "provider": "gemini", "video": True,
+     "efforts": {"off": "low", "low": "low", "medium": "medium", "high": "high"}},
+    {"id": "gemini-3.5-flash", "label": "Gemini 3.5 Flash", "provider": "gemini", "video": True,
+     "efforts": {"off": "low", "low": "low", "medium": "medium", "high": "high"}},
+    {"id": "gpt-6.1-sol", "label": "GPT-6.1 Sol", "provider": "azure", "strict": True,
+     "mct": True, "notemp": True, "nostop": True,
+     "efforts": {"off": "low", "low": "low", "medium": "medium", "high": "high"}},
+    {"id": "Kimi-K3.1-Pro", "label": "Kimi K3.1 Pro", "provider": "azure", "strict": True,
+     "efforts": {"off": "none", "low": "low", "medium": "medium", "high": "high"}},
+    {"id": "DeepSeek-V4.1-Flash-1017", "label": "DeepSeek V4.1 Flash", "provider": "azure", "strict": True,
+     "efforts": {"off": "none", "low": "high", "medium": "high", "high": "max"}},
+)
 COMFY_URL = env("COMFY_URL", "http://127.0.0.1:8188").rstrip("/")
 STUDIO_PORT = int(env("STUDIO_PORT", "8001"))
 MOCK = env_flag("STUDIO_MOCK")

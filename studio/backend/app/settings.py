@@ -9,9 +9,10 @@ from typing import Any
 from . import config
 
 EFFORTS = ("low", "medium", "high")
+PROVIDER_LABEL = {"qwen": "This GPU", "gemini": "Google", "azure": "Azure"}
 
-# model: "qwen" (local vLLM) or a Gemini id from config.GEMINI_MODELS.
-# effort: how hard Gemini reasons when a feature's thinking switch is on (Qwen has no levels).
+# model: "qwen" (local vLLM) or an id from config.REMOTE_MODELS.
+# effort: how hard a hosted model reasons when a feature's thinking switch is on (Qwen has no levels).
 # thinking: which LLM calls reason. The defaults are the behaviour before these settings: the
 # Generate brief writer reasons (OpenH3-IR effort "max"); the planner and analysis answer directly.
 DEFAULTS: dict[str, Any] = {"llm": {"model": "qwen", "effort": "medium",
@@ -21,9 +22,13 @@ _lock = threading.Lock()
 
 
 def models() -> list[dict[str, Any]]:
-    out = [{"id": "qwen", "label": "Qwen 3.8 27B (local)", "provider": "qwen", "available": True}]
-    out += [{"id": mid, "label": label, "provider": "gemini", "available": bool(config.GEMINI_API_KEY)}
-            for mid, label in config.GEMINI_MODELS]
+    out = [{"id": "qwen", "label": "Qwen 3.8 27B (local)", "provider": "qwen", "group": PROVIDER_LABEL["qwen"],
+            "available": True, "video": True, "efforts": None}]
+    for m in config.REMOTE_MODELS:
+        base, key = config.PROVIDERS[m["provider"]]
+        out.append({"id": m["id"], "label": m["label"], "provider": m["provider"],
+                    "group": PROVIDER_LABEL[m["provider"]], "available": bool(base and key),
+                    "video": bool(m.get("video")), "efforts": m["efforts"]})
     return out
 
 
@@ -33,7 +38,7 @@ def _path():
 
 def _merge(out: dict[str, Any], saved: dict[str, Any]) -> dict[str, Any]:
     llm = saved.get("llm") or {}
-    if llm.get("model") in {m["id"] for m in models()}:
+    if llm.get("model") in {m["id"] for m in models() if m["available"]}:
         out["llm"]["model"] = llm["model"]
     if llm.get("effort") in EFFORTS:
         out["llm"]["effort"] = llm["effort"]
@@ -64,7 +69,7 @@ def update(patch: dict[str, Any]) -> dict[str, Any]:
         if m is None:
             raise ValueError(f"unknown model {llm['model']!r}")
         if not m["available"]:
-            raise ValueError("GEMINI_API_KEY is not set in .env")
+            raise ValueError(f"no API key for {m['group']} in .env")
     if "effort" in llm and llm["effort"] not in EFFORTS:
         raise ValueError(f"effort must be one of {', '.join(EFFORTS)}")
     with _lock:
@@ -87,14 +92,16 @@ def thinking(use: str) -> bool:
     return bool(get()["llm"]["thinking"].get(use))
 
 
-def gemini_model() -> str | None:
-    """The selected Gemini id, or None when the local model is selected or no key is set."""
-    m = get()["llm"]["model"]
-    return m if m != "qwen" and config.GEMINI_API_KEY else None
-
-
-def gemini_effort(use: str) -> str:
-    """reasoning_effort for a Gemini call: the chosen level when the feature thinks, else "low"
-    (Gemini 3 Flash rejects "minimal" and has no fully-off level)."""
+def remote(use: str) -> dict[str, Any] | None:
+    """The selected hosted model as a call target for one feature, or None for the local model:
+    {id, label, provider, base_url, key, effort (what this call sends), think, nothink, quirks...}."""
     s = get()["llm"]
-    return s["effort"] if s["thinking"].get(use) else "low"
+    spec = next((m for m in config.REMOTE_MODELS if m["id"] == s["model"]), None)
+    if spec is None:
+        return None
+    base, key = config.PROVIDERS[spec["provider"]]
+    if not (base and key):
+        return None
+    think, nothink = spec["efforts"][s["effort"]], spec["efforts"]["off"]
+    return {**spec, "base_url": base, "key": key, "think": think, "nothink": nothink,
+            "effort": think if s["thinking"].get(use) else nothink}
