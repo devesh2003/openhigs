@@ -26,3 +26,5 @@ __pycache__/
 /studio/data-dev/
 /studio/data-real/
 .env.real
+dist.next/
+dist.prev/
