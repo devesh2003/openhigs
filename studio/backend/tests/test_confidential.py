@@ -44,9 +44,8 @@ def cloud_plan(with_token=True):
 class Harness:
     """Stub local model + fake hosted endpoint; records what left the server."""
 
-    def __init__(self, redaction=None, audit_explicit=False, hosted_answers=None, inject_answers=None):
+    def __init__(self, redaction=None, hosted_answers=None, inject_answers=None):
         self.redaction = redaction or REDACTED
-        self.audit_explicit = audit_explicit
         self.hosted_answers = list(hosted_answers or [cloud_plan()])
         self.inject_answers = list(inject_answers) if inject_answers is not None else None
         self.sent: list[dict] = []
@@ -57,7 +56,7 @@ class Harness:
         if name == "confidential_redact":
             return copy.deepcopy(self.redaction)
         if name == "confidential_audit":
-            return {"explicit": self.audit_explicit, "reason": "stub"}
+            raise AssertionError("there is no local check after the redaction")
         if name == "confidential_inject":
             payload = json.loads(user)
             self.inject_payloads.append(payload)
@@ -145,21 +144,6 @@ class ConfidentialTest(unittest.TestCase):
         _, rec = self.run_plan(h)
         self.assertEqual(rec["outcome"], "cloud")
         self.assertIn("in her robe", h.sent[0]["messages"][-1]["content"])
-
-    def test_audit_fails_closed(self):
-        h = Harness(audit_explicit=True)
-        raw, rec = self.run_plan(h)
-        self.assertEqual(rec["outcome"], "local")
-        self.assertEqual(h.sent, [])
-        self.assertEqual(rec["sent"], [])
-        self.assertEqual(h.local_plan_calls, 1)
-        self.assertEqual({a["outcome"] for a in rec["attempts"]}, {"audit_failed"})
-
-    def test_local_model_flag_fails_closed(self):
-        h = Harness(audit_explicit=True)
-        _, rec = self.run_plan(h)
-        self.assertEqual(rec["outcome"], "local")
-        self.assertEqual(h.sent, [])
 
     def test_refusal_ladder_sends_less_each_time(self):
         refusal = hosted.HostedRefusal("HTTP 400: content_filter")

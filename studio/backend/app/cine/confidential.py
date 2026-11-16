@@ -1,17 +1,19 @@
 """Confidential shot planning: explicit material stays on this server, the craft goes to the cloud.
 
-    redact (local) -> audit (local, fail closed) -> plan (hosted) -> inject (local) -> validate (code)
+    redact (local) -> plan (hosted) -> inject (local) -> validate (code)
 
 The local model swaps each explicit span of the scene for a token ([[P1]], ...) and keeps the
 original in a vault, with a neutral stand-in that tells the planner what it needs for blocking and
-continuity. Only text that passes the local model's own check is approved for sending
-(hosted.approve), and hosted.chat refuses anything else. The
-hosted model plans the sanitized scene, copying the tokens into the shots where they happen, and
-the local model writes the withheld details back into those shots. Timing, framing, movement and
-subjects stay exactly as the hosted model planned them.
+continuity. Its redaction is trusted and sent as is; there is no local check after it, and the
+hosted provider's own guardrails decide. hosted.chat sends only messages built from a redaction
+(hosted.approve), so no other code path can send the unredacted scene. The hosted model plans the
+sanitized scene, copying the tokens into the shots where they happen, and the local model writes
+the withheld details back into those shots. Timing, framing, movement and subjects stay exactly as
+the hosted model planned them.
 
-A refusal or an audit failure only ever sends less: a stricter redaction, then the next model of
-the same provider, then a fully local plan. No attempt is made to talk a model past its filter.
+Only a cloud refusal triggers a retry, and a retry only ever sends less: a stricter redaction, then
+the next model of the same provider, then a fully local plan. No attempt is made to talk a model
+past its filter.
 """
 from __future__ import annotations
 
@@ -52,11 +54,6 @@ STAND_IN = {
         "about 4 s\"). Be stricter than usual: also turn suggestive wording (clothing coming off, a focus on "
         "the body, intimate touching) into tokens."),
 }
-
-AUDIT_SYSTEM = """You check text before it is sent to an outside service. Set explicit=true if the text contains or clearly implies sexual content, nudity, sexual body description, or sexual acts or touching. Placeholder tokens like [[P1]] are fine, and ordinary romance, affection or clothing are fine."""
-
-AUDIT_SCHEMA = {"type": "object", "additionalProperties": False, "required": ["explicit", "reason"],
-                "properties": {"explicit": {"type": "boolean"}, "reason": {"type": "string"}}}
 
 CLOUD_RULES = """Placeholders: tokens like [[P1]] stand for private details that someone else fills in later. Copy each token that appears in the scene description verbatim, exactly once, as its own sentence in the `action` of the shot where it happens; a locked line that is a token goes into `dialogue` verbatim. Tokens inside a subject's details are part of that subject's look: leave them out of the shots. Plan each shot around the token's listed stand-in (blocking, duration, framing), but never guess, describe, rename or expand what a token stands for."""
 
@@ -148,7 +145,7 @@ def _text(red: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
-# ---------------------------------------------------------------- audit and cloud call
+# ---------------------------------------------------------------- cloud call
 
 def cloud_request(red: dict[str, Any], scene: dict[str, Any], subjects: list[dict[str, Any]], look: dict[str, Any],
                   audio: dict[str, Any], auto_fields: list[str], continuous: bool) -> tuple[str, str, dict[str, Any]]:
@@ -164,19 +161,6 @@ def cloud_request(red: dict[str, Any], scene: dict[str, Any], subjects: list[dic
         user += "\n\nPrivate details (placeholders; copy each token exactly once):\n" + "\n".join(
             f"- {v['token']}: {v['standIn'] or BARE_STAND_IN}" for v in red["vault"])
     return system, user, schema
-
-
-async def audit(red: dict[str, Any], messages: list[dict[str, Any]]) -> tuple[bool, str]:
-    """Fail closed: the local model checks the user message exactly as it would be sent (the system
-    prompt is ours). An error counts as a failure."""
-    try:
-        verdict = await local_json(AUDIT_SYSTEM, messages[-1]["content"], AUDIT_SCHEMA, name="confidential_audit",
-                                   max_tokens=300, temperature=0.0)
-    except LLMError as e:
-        return False, f"the local check failed ({e})"
-    if verdict.get("explicit") is not False:
-        return False, f"the local check flagged it ({str(verdict.get('reason') or '')[:120]})"
-    return True, ""
 
 
 def _models(remote: dict[str, Any]) -> list[dict[str, Any]]:
@@ -307,13 +291,7 @@ async def plan(scene: dict[str, Any], look: dict[str, Any], subjects: list[dict[
             attempts.append({"level": level, "model": model["label"], "outcome": "redact_failed", "detail": str(e)[:200]})
             break
         system, user, schema = cloud_request(red, scene, subjects, look, audio, auto_fields, continuous)
-        messages = hosted_messages(model, system, user, schema)
-        ok, why = await audit(red, messages)
-        if not ok:
-            attempts.append({"level": level, "model": model["label"], "outcome": "audit_failed", "detail": why})
-            li += 1
-            continue
-        hosted.approve(messages)
+        hosted.approve(hosted_messages(model, system, user, schema))
         record["sent"].append({"model": model["label"], "level": level, "user": user})
         try:
             raw = await hosted_json(model, system, user, schema, name="shot_plan")

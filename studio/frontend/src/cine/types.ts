@@ -169,7 +169,7 @@ export interface ConfidentialRecord {
   model: string | null // hosted model that planned it
   level: 1 | 2 | 3 | null // redaction level the cloud saw
   tokens: number // private details kept on this server
-  attempts: { level: number; model: string; outcome: 'ok' | 'refused' | 'error' | 'audit_failed' | 'redact_failed'; detail: string }[]
+  attempts: { level: number; model: string; outcome: 'ok' | 'refused' | 'error' | 'redact_failed' | 'audit_failed'; detail: string }[]
   sent: { model: string; level: number; user: string }[] // exactly what each hosted call received
   warnings: string[]
 }
