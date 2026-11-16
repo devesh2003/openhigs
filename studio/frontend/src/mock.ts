@@ -2,6 +2,7 @@
 import {
   DEFAULT_CONFIG,
   ApiError,
+  type Asset,
   type Client,
   type GenerateRequest,
   type Job,
@@ -9,10 +10,11 @@ import {
   type UploadKind,
   type WsMessage,
 } from './api'
-import { snapFrames } from './lib/utils'
+import { CLIP_MAX_S, CLIP_MIN_S, DURATION_TOLERANCE_S, NAME_MAX, nameFromFilename, sanitizeName, snapFrames } from './lib/utils'
 
 const listeners = new Set<(msg: WsMessage) => void>()
 const jobs = new Map<string, Job>()
+const uploads = new Map<string, Upload>()
 let counter = 100
 
 const nowIso = () => new Date().toISOString()
@@ -178,7 +180,137 @@ function runUpscale(upId: string) {
 function kindOf(file: File): UploadKind {
   if (file.type.startsWith('video/')) return 'video'
   if (file.type.startsWith('audio/')) return 'audio'
+  const ext = file.name.split('.').pop()?.toLowerCase() ?? ''
+  if (['mp4', 'mov', 'webm', 'mkv', 'm4v'].includes(ext)) return 'video'
+  if (['mp3', 'wav', 'ogg', 'flac', 'm4a', 'aac', 'opus'].includes(ext)) return 'audio'
   return 'image'
+}
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
+
+interface Probe {
+  width: number | null
+  height: number | null
+  duration: number | null
+  thumb: string | null
+}
+
+/** Reads dimensions / duration and grabs a poster frame for videos, like the backend's ffprobe step. */
+async function probeMedia(url: string, kind: UploadKind): Promise<Probe> {
+  if (kind === 'image') {
+    const img = new Image()
+    img.src = url
+    try {
+      await img.decode()
+    } catch {
+      return { width: null, height: null, duration: null, thumb: url }
+    }
+    return { width: img.naturalWidth || null, height: img.naturalHeight || null, duration: null, thumb: url }
+  }
+  const el = document.createElement(kind === 'audio' ? 'audio' : 'video')
+  el.preload = 'auto'
+  el.muted = true
+  const once = (ev: string) =>
+    new Promise<boolean>((resolve) => {
+      const t = setTimeout(() => resolve(false), 6000)
+      el.addEventListener(ev, () => (clearTimeout(t), resolve(true)), { once: true })
+      el.addEventListener('error', () => (clearTimeout(t), resolve(false)), { once: true })
+    })
+  const meta = once('loadedmetadata')
+  el.src = url
+  if (!(await meta)) return { width: null, height: null, duration: null, thumb: null }
+  const duration = Number.isFinite(el.duration) ? Math.round(el.duration * 1000) / 1000 : null
+  if (!(el instanceof HTMLVideoElement)) return { width: null, height: null, duration, thumb: null }
+  const width = el.videoWidth || null
+  const height = el.videoHeight || null
+  let thumb: string | null = null
+  const seeked = once('seeked')
+  el.currentTime = Math.min(0.5, (duration ?? 1) / 2)
+  if (await seeked) {
+    const canvas = document.createElement('canvas')
+    const scale = 480 / Math.max(width ?? 480, height ?? 270)
+    canvas.width = Math.round((width ?? 480) * scale)
+    canvas.height = Math.round((height ?? 270) * scale)
+    canvas.getContext('2d')?.drawImage(el, 0, 0, canvas.width, canvas.height)
+    try {
+      thumb = canvas.toDataURL('image/jpeg', 0.8)
+    } catch {
+      thumb = null
+    }
+  }
+  el.removeAttribute('src')
+  el.load()
+  return { width, height, duration, thumb }
+}
+
+async function mockUpload(file: File, asAsset: boolean, onProgress?: (f: number) => void, name?: string): Promise<Upload> {
+  const kind = kindOf(file)
+  for (let p = 0; p <= 1; p += 0.25) {
+    onProgress?.(p)
+    await sleep(120)
+  }
+  const url = URL.createObjectURL(file)
+  const probe = await probeMedia(url, kind)
+  const u: Upload = {
+    id: nextId('u'),
+    kind,
+    filename: file.name,
+    name: sanitizeName(name ?? '').slice(0, NAME_MAX) || nameFromFilename(file.name) || kind,
+    url,
+    thumb_url: probe.thumb,
+    width: probe.width,
+    height: probe.height,
+    duration_s: probe.duration,
+    size: file.size,
+    is_asset: asAsset,
+    source_id: null,
+    clip: null,
+    created_at: nowIso(),
+  }
+  uploads.set(u.id, u)
+  return clone(u)
+}
+
+function getAsset(id: string): Upload {
+  const u = uploads.get(id)
+  if (!u || !u.is_asset) throw new ApiError(`Asset ${id} not found`, 404)
+  return u
+}
+
+/** Mirrors the backend's prepare_generate rules for references. */
+function validateGenerate(req: GenerateRequest) {
+  if (req.shots !== 'auto' && req.shots !== 'writer' && !(typeof req.shots === 'number' && req.shots >= 1 && req.shots <= 10))
+    throw new ApiError("Shots must be 'auto', 'writer' or an integer from 1 to 10.", 400)
+  const totals = { video: 0, audio: 0 }
+  for (const r of req.references) {
+    const u = uploads.get(r.upload_id)
+    if (!u) continue
+    if (u.kind === 'video' || u.kind === 'audio') {
+      const d = u.duration_s ?? 0
+      if (d < CLIP_MIN_S || d > CLIP_MAX_S + DURATION_TOLERANCE_S)
+        throw new ApiError(
+          `${u.kind === 'video' ? 'Video' : 'Audio'} reference '@${r.name}' is ${d.toFixed(1)} s; each ${u.kind} must be ${CLIP_MIN_S}-${CLIP_MAX_S} s long.`,
+          400,
+        )
+      totals[u.kind] += d
+    }
+  }
+  for (const kind of ['video', 'audio'] as const) {
+    if (totals[kind] > CLIP_MAX_S + DURATION_TOLERANCE_S)
+      throw new ApiError(
+        `${kind === 'video' ? 'Video' : 'Audio'} references total ${totals[kind].toFixed(1)} s; the limit is ${CLIP_MAX_S} s per type.`,
+        400,
+      )
+  }
+}
+
+function inUseByActiveJob(id: string): boolean {
+  for (const j of jobs.values()) {
+    if (j.status !== 'queued' && j.status !== 'running') continue
+    const p = j.params
+    if (p.start_frame === id || p.end_frame === id || p.references.some((r) => r.upload_id === id)) return true
+  }
+  return false
 }
 
 export const mockClient: Client = {
@@ -197,6 +329,7 @@ export const mockClient: Client = {
     return clone(j)
   },
   async generate(req) {
+    validateGenerate(req)
     const [w, h] = sizeFor(req)
     const frames = snapFrames(req.duration_s, DEFAULT_CONFIG)
     const created: Job[] = []
@@ -267,33 +400,74 @@ export const mockClient: Client = {
     jobs.delete(id)
   },
   async upload(file, onProgress) {
-    const kind = kindOf(file)
-    for (let p = 0; p <= 1; p += 0.25) {
-      onProgress?.(p)
-      await new Promise((r) => setTimeout(r, 120))
-    }
-    const url = URL.createObjectURL(file)
-    let duration: number | null = null
-    if (kind !== 'image') {
-      duration = await new Promise<number | null>((resolve) => {
-        const el = document.createElement(kind === 'audio' ? 'audio' : 'video')
-        el.preload = 'metadata'
-        el.onloadedmetadata = () => resolve(Number.isFinite(el.duration) ? el.duration : null)
-        el.onerror = () => resolve(null)
-        el.src = url
-      })
-    }
+    return mockUpload(file, false, onProgress)
+  },
+  async listAssets(kind) {
+    return [...uploads.values()]
+      .filter((u): u is Asset => !!u.is_asset && (!kind || u.kind === kind))
+      .sort((a, b) => (b.created_at ?? '').localeCompare(a.created_at ?? ''))
+      .map(clone)
+  },
+  async uploadAsset(file, onProgress, _signal, name) {
+    if (file.size > 500 * 2 ** 20) throw new ApiError('File is too large (max 500 MB).', 413)
+    return (await mockUpload(file, true, onProgress, name)) as Asset
+  },
+  async renameAsset(id, name) {
+    const a = getAsset(id)
+    const clean = sanitizeName(name.trim().replace(/\s+/g, '-')).slice(0, NAME_MAX)
+    if (!clean) throw new ApiError('Name must contain letters, digits, "-" or "_".', 400)
+    a.name = clean
+    await sleep(150)
+    return clone(a) as Asset
+  },
+  async deleteAsset(id) {
+    getAsset(id)
+    await sleep(150)
+    if (inUseByActiveJob(id))
+      throw new ApiError('This asset is used by a queued or running generation. Wait for it to finish or cancel it, then try again.', 409)
+    uploads.delete(id)
+  },
+  async saveAsset(id) {
+    const u = uploads.get(id)
+    if (!u) throw new ApiError(`Upload ${id} not found`, 404)
+    u.is_asset = true
+    return clone(u) as Asset
+  },
+  async clip(req) {
+    const src = uploads.get(req.source_id)
+    if (!src) throw new ApiError(`Upload ${req.source_id} not found`, 404)
+    if (src.kind === 'image') throw new ApiError('Only video or audio can be clipped.', 400)
+    const len = req.end_s - req.start_s
+    if (!(len >= CLIP_MIN_S - 1e-6 && len <= CLIP_MAX_S + 1e-6))
+      throw new ApiError(`Clip length must be between ${CLIP_MIN_S} and ${CLIP_MAX_S} s (got ${len.toFixed(2)} s).`, 400)
+    if (req.start_s < 0 || (src.duration_s != null && req.end_s > src.duration_s + DURATION_TOLERANCE_S))
+      throw new ApiError('Clip range is outside the source media.', 400)
+    await sleep(700 + Math.random() * 700)
+    // Clips of clips point at the original so the media-fragment URL stays correct.
+    const root = src.source_id && src.clip ? (uploads.get(src.source_id) ?? src) : src
+    const offset = root === src ? 0 : (src.clip?.start_s ?? 0)
+    const start = Math.round((req.start_s + offset) * 1000) / 1000
+    const end = Math.round((req.end_s + offset) * 1000) / 1000
+    const base = (src.name || nameFromFilename(src.filename) || src.kind).slice(0, NAME_MAX - 5)
+    const ext = root.filename.split('.').pop() ?? (src.kind === 'audio' ? 'm4a' : 'mp4')
     const u: Upload = {
       id: nextId('u'),
-      kind,
-      filename: file.name,
-      url,
-      thumb_url: kind === 'image' ? url : null,
-      width: null,
-      height: null,
-      duration_s: duration,
+      kind: src.kind,
+      filename: `${base}-clip.${src.kind === 'audio' ? 'm4a' : ext}`,
+      name: sanitizeName(req.name ?? '').slice(0, NAME_MAX) || `${base}-clip`,
+      url: `${root.url.split('#')[0]}#t=${start},${end}`,
+      thumb_url: root.thumb_url,
+      width: root.width,
+      height: root.height,
+      duration_s: Math.round((end - start) * 1000) / 1000,
+      size: root.size && root.duration_s ? Math.round((root.size * (end - start)) / root.duration_s) : null,
+      is_asset: req.save_as_asset,
+      source_id: root.id,
+      clip: { start_s: start, end_s: end },
+      created_at: nowIso(),
     }
-    return u
+    uploads.set(u.id, u)
+    return clone(u)
   },
   subscribe(onMessage, onStatus) {
     listeners.add(onMessage)

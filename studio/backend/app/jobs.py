@@ -130,8 +130,12 @@ def prepare_generate(req: dict[str, Any], db: Database) -> dict[str, Any]:
     shots = req.get("shots")
     if isinstance(shots, str) and shots.strip().isdigit():
         shots = int(shots)
-    if shots != "auto" and not (isinstance(shots, int) and not isinstance(shots, bool) and 1 <= shots <= 10):
-        raise ValidationError("Shots must be 'auto' or an integer from 1 to 10.")
+    if shots not in config.SHOT_MODES and not (
+            isinstance(shots, int) and not isinstance(shots, bool) and 1 <= shots <= 10):
+        raise ValidationError("Shots must be 'auto', 'writer' or an integer from 1 to 10.")
+    style = req.get("style") or config.DEFAULT_STYLE
+    if style != "none" and style not in {s["id"] for s in config.styles()}:
+        raise ValidationError(f"Unknown style '{style}'.")
     seed = req.get("seed")
     if seed is not None and (not isinstance(seed, int) or seed < 0):
         raise ValidationError("Seed must be a non-negative integer or null.")
@@ -200,7 +204,7 @@ def prepare_generate(req: dict[str, Any], db: Database) -> dict[str, Any]:
     frames = snap_frames(float(duration))
     return {
         "aspect": aspect, "width": width, "height": height, "frames": frames,
-        "steps": config.QUALITY_STEPS[req["quality"]], "shots": shots, "refs": refs,
+        "steps": config.QUALITY_STEPS[req["quality"]], "shots": shots, "style": style, "refs": refs,
         "start_frame": (frame_uploads["start_frame"] or {}).get("id"),
         "start_frame_ext": (frame_uploads["start_frame"] or {}).get("ext"),
         "end_frame": (frame_uploads["end_frame"] or {}).get("id"),

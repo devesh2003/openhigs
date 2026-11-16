@@ -7,11 +7,12 @@ import mimetypes
 import re
 import time
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 import httpx
-from fastapi import FastAPI, File, HTTPException, Request, UploadFile, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
@@ -149,6 +150,7 @@ async def get_config():
         "creativity": config.CREATIVITY,
         "limits": config.LIMITS,
         "upscale_resolutions": config.UPSCALE_RESOLUTIONS,
+        "styles": config.styles(), "default_style": config.DEFAULT_STYLE, "shot_modes": config.SHOT_MODES,
         "llm_ready": h["llm"], "comfy_ready": h["comfy"], "gpu_ready": h["gpu"],
         "mock": config.MOCK,
     }
@@ -165,12 +167,28 @@ async def get_health():
 IMAGE_CODECS = {"png", "mjpeg", "webp", "bmp", "tiff", "gif", "jpegls", "jpeg2000", "av1", "hevc"}
 
 
+def _asset_name(raw: str | None, fallback: str = "asset") -> str:
+    stem = Path(raw or "").stem if raw and "." in raw else (raw or "")
+    name = re.sub(r"[^a-z0-9_-]+", "-", stem.lower()).strip("-_")[:40].strip("-_")
+    return name or fallback
+
+
+def _iso(ts: float | None) -> str | None:
+    return datetime.fromtimestamp(ts, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ") if ts else None
+
+
 def _upload_api(u: dict[str, Any]) -> dict[str, Any]:
+    clip = None
+    if u.get("clip_start") is not None and u.get("clip_end") is not None:
+        clip = {"start_s": u["clip_start"], "end_s": u["clip_end"]}
     return {
         "id": u["id"], "kind": u["kind"], "filename": u["filename"],
+        "name": u.get("name") or _asset_name(u["filename"]),
         "url": f"/media/uploads/{u['id']}.{u['ext']}",
         "thumb_url": f"/media/uploads/{u['id']}_thumb.jpg" if u["has_thumb"] else None,
         "width": u["width"], "height": u["height"], "duration_s": u["duration_s"],
+        "size": u.get("size"), "is_asset": bool(u.get("is_asset")), "source_id": u.get("source_id"),
+        "clip": clip, "created_at": _iso(u.get("created_at")),
     }
 
 
@@ -185,6 +203,10 @@ def _is_image(path: Path) -> bool:
 
 @app.post("/api/uploads")
 async def create_upload(file: UploadFile = File(...)):
+    return _upload_api(await _ingest(file, is_asset=False, name=None))
+
+
+async def _ingest(file: UploadFile, *, is_asset: bool, name: str | None) -> dict[str, Any]:
     filename = Path(file.filename or "upload").name[:200] or "upload"
     ext = Path(filename).suffix.lower().lstrip(".")
     if not re.fullmatch(r"[a-z0-9]{1,5}", ext or ""):
@@ -247,11 +269,150 @@ async def create_upload(file: UploadFile = File(...)):
         "id": uid, "kind": kind, "filename": filename, "ext": ext, "mime": file.content_type,
         "size": size, "width": width, "height": height,
         "duration_s": round(duration, 3) if duration else None, "has_thumb": int(has_thumb),
-        "created_at": time.time(),
+        "created_at": time.time(), "is_asset": int(is_asset),
+        "name": _asset_name(name or filename),
     }
     state.db.save_upload(record)
-    log.info("upload %s: %s %s %.1f MB %sx%s dur=%s", uid, kind, filename, size / 2**20, width, height,
-             record["duration_s"])
+    log.info("upload %s: %s %.1f MB %sx%s dur=%s asset=%s", uid, kind, size / 2**20, width, height,
+             record["duration_s"], is_asset)
+    return record
+
+
+# ---------------------------------------------------------------- assets
+
+def _get_upload(upload_id: str) -> dict[str, Any]:
+    up = state.db.get_upload(upload_id)
+    if not up:
+        raise HTTPException(404, f"Asset {upload_id} not found")
+    return up
+
+
+def _active_job_uses(upload_id: str) -> bool:
+    for job in state.jobs.jobs.values():
+        if job.status not in ("queued", "running"):
+            continue
+        x = job.extra or {}
+        used = {r.get("upload_id") for r in x.get("refs", [])} | {x.get("start_frame"), x.get("end_frame")}
+        if upload_id in used:
+            return True
+    return False
+
+
+class AssetPatch(BaseModel):
+    name: str
+
+
+class ClipRequest(BaseModel):
+    source_id: str
+    start_s: float
+    end_s: float
+    save_as_asset: bool = True
+    name: str | None = None
+
+
+@app.get("/api/assets")
+async def list_assets(kind: str | None = None):
+    if kind and kind not in ("image", "video", "audio"):
+        raise HTTPException(400, "kind must be image, video or audio")
+    return {"assets": [_upload_api(u) for u in state.db.list_assets(kind)]}
+
+
+@app.post("/api/assets")
+async def create_asset(file: UploadFile = File(...), name: str | None = Form(None)):
+    return _upload_api(await _ingest(file, is_asset=True, name=name))
+
+
+@app.patch("/api/assets/{upload_id}")
+async def rename_asset(upload_id: str, body: AssetPatch):
+    _get_upload(upload_id)
+    if not re.search(r"[a-z0-9]", body.name.lower()):
+        raise HTTPException(400, "Names need at least one letter or digit.")
+    state.db.update_upload(upload_id, name=_asset_name(body.name))
+    return _upload_api(_get_upload(upload_id))
+
+
+@app.post("/api/assets/{upload_id}/save")
+async def save_asset(upload_id: str):
+    _get_upload(upload_id)
+    state.db.update_upload(upload_id, is_asset=1)
+    return _upload_api(_get_upload(upload_id))
+
+
+@app.delete("/api/assets/{upload_id}")
+async def delete_asset(upload_id: str):
+    up = _get_upload(upload_id)
+    if _active_job_uses(upload_id):
+        raise HTTPException(409, "This asset is used by a queued or running generation; delete it after it finishes.")
+    (config.UPLOADS_DIR / f"{up['id']}.{up['ext']}").unlink(missing_ok=True)
+    (config.UPLOADS_DIR / f"{up['id']}_thumb.jpg").unlink(missing_ok=True)
+    state.db.delete_upload(upload_id)
+    return {"ok": True}
+
+
+# Long side capped at 1920, even dimensions, 24 fps (H3 reads reference video as 24 fps).
+CLIP_VIDEO_FILTER = ("fps=24,scale='if(gte(iw,ih),min(1920,iw),-2)':'if(gte(iw,ih),-2,min(1920,ih))',"
+                     "scale=trunc(iw/2)*2:trunc(ih/2)*2,setsar=1")
+
+
+@app.post("/api/clip")
+async def create_clip(req: ClipRequest):
+    src = _get_upload(req.source_id)
+    if src["kind"] not in ("video", "audio"):
+        raise HTTPException(400, "Only video and audio can be clipped.")
+    src_path = config.UPLOADS_DIR / f"{src['id']}.{src['ext']}"
+    src_dur = src["duration_s"]
+    if not src_dur:
+        try:
+            src_dur = (await media.probe(src_path))["duration"]
+        except media.MediaError as e:
+            raise HTTPException(400, f"Cannot read the source media: {e}")
+    start, end = float(req.start_s), float(req.end_s)
+    rmin, rmax = config.REF_MEDIA_SECONDS
+    length = end - start
+    if start < 0 or end <= start:
+        raise HTTPException(400, "The clip must end after it starts.")
+    if src_dur and end > src_dur + 0.05:
+        raise HTTPException(400, f"The clip ends at {end:.2f} s but the source is only {src_dur:.2f} s long.")
+    if not (rmin - 1e-6 <= length <= rmax + 1e-6):
+        raise HTTPException(400, f"Clips must be {rmin:g}-{rmax:g} s long (this one is {length:.2f} s).")
+
+    uid = new_id("u")
+    is_video = src["kind"] == "video"
+    ext = "mp4" if is_video else "m4a"
+    dest = config.UPLOADS_DIR / f"{uid}.{ext}"
+    thumb = config.UPLOADS_DIR / f"{uid}_thumb.jpg"
+    cmd = [config.FFMPEG, "-y", "-v", "error", "-ss", f"{start:.3f}", "-i", str(src_path), "-t", f"{length:.3f}"]
+    if is_video:
+        cmd += ["-map", "0:v:0", "-map", "0:a:0?", "-vf", CLIP_VIDEO_FILTER,
+                "-c:v", "libx264", "-preset", "veryfast", "-crf", "16", "-pix_fmt", "yuv420p",
+                "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-movflags", "+faststart", str(dest)]
+    else:
+        cmd += ["-map", "0:a:0", "-vn", "-c:a", "aac", "-b:a", "192k", "-ar", "48000", str(dest)]
+    try:
+        await media.run(cmd, timeout=600)
+        info = await media.probe(dest)
+        has_thumb = False
+        if is_video:
+            await media.video_thumb(dest, thumb)
+            has_thumb = True
+    except media.MediaError as e:
+        dest.unlink(missing_ok=True)
+        thumb.unlink(missing_ok=True)
+        log.warning("clip of %s failed: %s", src["id"], e)
+        raise HTTPException(500, f"Clipping failed: {e}")
+
+    base_name = src.get("name") or _asset_name(src["filename"])
+    record = {
+        "id": uid, "kind": src["kind"], "filename": f"{Path(src['filename'] or 'clip').stem}_clip.{ext}",
+        "ext": ext, "mime": "video/mp4" if is_video else "audio/mp4", "size": dest.stat().st_size,
+        "width": info["width"], "height": info["height"],
+        "duration_s": round(info["duration"], 3) if info["duration"] else round(length, 3),
+        "has_thumb": int(has_thumb), "created_at": time.time(), "is_asset": int(req.save_as_asset),
+        "name": _asset_name(req.name or f"{base_name}-clip"), "source_id": src["id"],
+        "clip_start": round(start, 3), "clip_end": round(end, 3),
+    }
+    state.db.save_upload(record)
+    log.info("clip %s from %s: %.2f-%.2f s asset=%s", uid, src["id"], start, end, req.save_as_asset)
     return _upload_api(record)
 
 
@@ -271,8 +432,9 @@ class GenerateRequest(BaseModel):
     takes: int = 1
     seed: int | None = None
     music: str = "auto"
-    creativity: str = "balanced"
+    creativity: str = "bold"
     shots: int | str = "auto"
+    style: str | None = None
     references: list[Reference] = Field(default_factory=list)
     start_frame: str | None = None
     end_frame: str | None = None

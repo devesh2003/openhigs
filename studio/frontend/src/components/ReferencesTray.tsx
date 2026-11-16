@@ -1,8 +1,18 @@
 import { useEffect, useRef, useState } from 'react'
-import { AlertTriangle, Film, Plus, Upload as UploadIcon, X } from 'lucide-react'
+import { AlertTriangle, Film, LibraryBig, Scissors, Upload as UploadIcon, X } from 'lucide-react'
 import type { Config } from '../api'
 import type { RefItem } from '../hooks/useComposer'
-import { cn, formatDuration, sanitizeName } from '../lib/utils'
+import {
+  CLIP_MAX_S,
+  CLIP_MIN_S,
+  cn,
+  DURATION_TOLERANCE_S,
+  formatDuration,
+  formatSeconds,
+  isOverClipMax,
+  NAME_MAX,
+  sanitizeName,
+} from '../lib/utils'
 
 const ACCEPT = 'image/*,video/*,audio/*'
 
@@ -51,12 +61,15 @@ function NameField({ value, onCommit, label }: { value: string; onCommit: (v: st
     if (!editing) setDraft(value)
   }, [value, editing])
   return (
-    <label className="group/name flex h-6 items-center rounded-md px-1 text-[11.5px] transition-colors focus-within:bg-white/[0.06] hover:bg-white/[0.04]">
+    <label
+      title={`@${value}`}
+      className="group/name flex h-6 items-center rounded-md px-1 text-[11.5px] transition-colors focus-within:bg-white/[0.06] hover:bg-white/[0.04]"
+    >
       <span className="text-accent/70">@</span>
       <input
         value={draft}
         aria-label={label}
-        maxLength={32}
+        maxLength={NAME_MAX}
         onFocus={() => setEditing(true)}
         onChange={(e) => setDraft(sanitizeName(e.target.value))}
         onBlur={() => {
@@ -78,11 +91,15 @@ function NameField({ value, onCommit, label }: { value: string; onCommit: (v: st
 }
 
 export function RefThumb({ item, className }: { item: RefItem; className?: string }) {
+  const clipped = !!item.upload?.clip
   if (item.kind === 'audio') {
     return (
       <div className={cn('flex flex-col items-center justify-center gap-1.5 bg-gradient-to-br from-violet-500/15 to-sky-500/10 text-violet-200/80', className)}>
         <Waveform seed={item.filename} />
-        <span className="text-[10.5px] font-medium text-white/60 tabular-nums">{formatDuration(item.duration)}</span>
+        <span className="flex items-center gap-1 text-[10.5px] font-medium text-white/60 tabular-nums">
+          {clipped && <Scissors className="size-2.5 text-accent/80" />}
+          {formatDuration(item.duration)}
+        </span>
       </div>
     )
   }
@@ -99,7 +116,7 @@ export function RefThumb({ item, className }: { item: RefItem; className?: strin
           </div>
         )}
         <span className="absolute bottom-1 left-1 flex items-center gap-1 rounded bg-black/60 px-1 py-px text-[9.5px] font-medium text-white/80 tabular-nums backdrop-blur">
-          <Film className="size-2.5" />
+          {clipped ? <Scissors className="size-2.5 text-accent/90" /> : <Film className="size-2.5" />}
           {item.duration != null ? formatDuration(item.duration) : 'video'}
         </span>
       </div>
@@ -119,18 +136,46 @@ export function RefThumb({ item, className }: { item: RefItem; className?: strin
 interface Props {
   items: RefItem[]
   config: Config
+  /** Upload files to the asset library and attach them. */
   onAdd: (files: FileList | File[]) => void
+  /** Open the asset library in picker mode. */
+  onChoose: () => void
   onRemove: (key: string) => void
   onRename: (key: string, name: string) => void
+  onClip: (item: RefItem) => void
 }
 
-export function ReferencesTray({ items, config, onAdd, onRemove, onRename }: Props) {
+const attachBtn =
+  'inline-flex h-9 items-center gap-1.5 rounded-xl border border-white/10 bg-white/[0.05] px-3 text-[12.5px] font-medium text-white/85 transition hover:border-white/20 hover:bg-white/10 hover:text-white'
+
+/** Problems the backend would reject at generate time, phrased for the user. */
+function mediaWarnings(items: RefItem[]): string[] {
+  const out: string[] = []
+  for (const kind of ['video', 'audio'] as const) {
+    const refs = items.filter((r) => r.kind === kind && r.status !== 'error' && r.duration != null)
+    for (const r of refs) {
+      if (isOverClipMax(r.duration)) out.push(`@${r.name} is ${formatSeconds(r.duration!, 1)} s — clip it to ${CLIP_MAX_S} s or less.`)
+      else if (r.duration! < CLIP_MIN_S) out.push(`@${r.name} is shorter than ${CLIP_MIN_S} s.`)
+    }
+    const total = refs.reduce((sum, r) => sum + (r.duration ?? 0), 0)
+    if (refs.length > 1 && total > CLIP_MAX_S + DURATION_TOLERANCE_S)
+      out.push(`${kind === 'video' ? 'Videos' : 'Audio clips'} total ${formatSeconds(total, 1)} s — the limit is ${CLIP_MAX_S} s per type.`)
+  }
+  return out
+}
+
+export function ReferencesTray({ items, config, onAdd, onChoose, onRemove, onRename, onClip }: Props) {
   const inputRef = useRef<HTMLInputElement>(null)
   const [dragging, setDragging] = useState(false)
   const depth = useRef(0)
   const counts = { image: 0, video: 0, audio: 0 }
-  items.forEach((i) => counts[i.kind]++)
+  const seconds = { video: 0, audio: 0 }
+  items.forEach((i) => {
+    counts[i.kind]++
+    if (i.kind !== 'image') seconds[i.kind] += i.duration ?? 0
+  })
   const full = items.length >= config.limits.total
+  const warnings = mediaWarnings(items)
 
   const browse = () => inputRef.current?.click()
 
@@ -170,66 +215,112 @@ export function ReferencesTray({ items, config, onAdd, onRemove, onRename }: Pro
       />
 
       {items.length === 0 ? (
-        <button
-          type="button"
-          onClick={browse}
+        <div
           className={cn(
-            'group flex w-full flex-col items-center justify-center gap-2 rounded-2xl border border-dashed px-4 py-6 text-center transition',
-            dragging ? 'border-accent/60 bg-accent/[0.06]' : 'border-white/[0.12] bg-white/[0.015] hover:border-white/25 hover:bg-white/[0.035]',
+            'flex w-full flex-col items-center justify-center gap-3 rounded-2xl border border-dashed px-4 py-5 text-center transition',
+            dragging ? 'border-accent/60 bg-accent/[0.06]' : 'border-white/[0.12] bg-white/[0.015]',
           )}
         >
-          <span className="flex size-9 items-center justify-center rounded-xl bg-white/[0.06] text-white/60 transition group-hover:scale-105 group-hover:text-white">
-            <UploadIcon className="size-4" />
+          <div className="flex flex-wrap justify-center gap-2">
+            <button type="button" onClick={browse} className={attachBtn}>
+              <UploadIcon className="size-3.5" /> Upload to assets
+            </button>
+            <button type="button" onClick={onChoose} className={attachBtn}>
+              <LibraryBig className="size-3.5" /> Choose from assets
+            </button>
+          </div>
+          <span className="text-[11.5px] leading-relaxed text-white/35">
+            {dragging ? <span className="text-accent/90">Drop to upload and attach</span> : 'or drop files here'} · Up to {config.limits.images} images ·{' '}
+            {config.limits.videos} videos · {config.limits.audios} audio
           </span>
-          <span className="text-[13px] font-medium text-white/75">Drop references or click to upload</span>
-          <span className="text-[11.5px] text-white/35">
-            Up to {config.limits.images} images · {config.limits.videos} videos · {config.limits.audios} audio
-          </span>
-        </button>
+        </div>
       ) : (
         <div className="grid grid-cols-4 gap-2">
-          {items.map((item) => (
-            <div key={item.key} className="group/ref animate-pop-in min-w-0">
-              <div className="relative aspect-square overflow-hidden rounded-xl border border-white/[0.08]">
-                <RefThumb item={item} className="size-full" />
-                {item.status === 'uploading' && (
-                  <div className="absolute inset-0 flex items-center justify-center bg-black/55 backdrop-blur-[1px]">
-                    <ProgressRing value={item.progress} />
-                  </div>
-                )}
-                {item.status === 'error' && (
-                  <div
-                    className="absolute inset-0 flex flex-col items-center justify-center gap-1 bg-rose-950/70 text-rose-200"
-                    title={item.error}
+          {items.map((item) => {
+            const long = item.kind !== 'image' && isOverClipMax(item.duration)
+            const clippable = item.kind !== 'image' && item.status === 'ready' && !!item.upload?.url
+            return (
+              <div key={item.key} className="group/ref animate-pop-in min-w-0">
+                <div className={cn('relative aspect-square overflow-hidden rounded-xl border', long ? 'border-amber-400/50' : 'border-white/[0.08]')}>
+                  <RefThumb item={item} className="size-full" />
+                  {item.status === 'uploading' && (
+                    <div className="absolute inset-0 flex items-center justify-center bg-black/55 backdrop-blur-[1px]">
+                      <ProgressRing value={item.progress} />
+                    </div>
+                  )}
+                  {item.status === 'error' && (
+                    <div
+                      className="absolute inset-0 flex flex-col items-center justify-center gap-1 bg-rose-950/70 text-rose-200"
+                      title={item.error}
+                    >
+                      <AlertTriangle className="size-4" />
+                      <span className="text-[10px] font-medium">Failed</span>
+                    </div>
+                  )}
+                  {long && item.status === 'ready' && (
+                    <span className="pointer-events-none absolute inset-x-1 top-1 rounded bg-amber-400/90 px-1 py-px text-center text-[9.5px] font-semibold text-black">
+                      Over {CLIP_MAX_S} s
+                    </span>
+                  )}
+                  {clippable && (
+                    <button
+                      type="button"
+                      onClick={() => onClip(item)}
+                      aria-label={`Clip @${item.name}`}
+                      title={item.upload?.source_id ? 'Re-clip from the original' : 'Clip'}
+                      className={cn(
+                        'absolute right-1 bottom-1 flex size-6 items-center justify-center rounded-full backdrop-blur transition focus-visible:opacity-100',
+                        long
+                          ? 'bg-amber-400 text-black hover:bg-amber-300'
+                          : 'bg-black/70 text-white/85 opacity-0 group-hover/ref:opacity-100 hover:bg-white hover:text-black',
+                      )}
+                    >
+                      <Scissors className="size-3" />
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => onRemove(item.key)}
+                    aria-label={`Remove @${item.name}`}
+                    className={cn(
+                      'absolute right-1 flex size-5 items-center justify-center rounded-full bg-black/70 text-white/80 opacity-0 backdrop-blur transition group-hover/ref:opacity-100 hover:bg-white hover:text-black focus-visible:opacity-100',
+                      long && item.status === 'ready' ? 'top-6' : 'top-1',
+                    )}
                   >
-                    <AlertTriangle className="size-4" />
-                    <span className="text-[10px] font-medium">Failed</span>
-                  </div>
-                )}
-                <button
-                  type="button"
-                  onClick={() => onRemove(item.key)}
-                  aria-label={`Remove @${item.name}`}
-                  className="absolute top-1 right-1 flex size-5 items-center justify-center rounded-full bg-black/70 text-white/80 opacity-0 backdrop-blur transition group-hover/ref:opacity-100 hover:bg-white hover:text-black focus-visible:opacity-100"
-                >
-                  <X className="size-3" />
-                </button>
+                    <X className="size-3" />
+                  </button>
+                </div>
+                <NameField value={item.name} label={`Reference name for ${item.filename}`} onCommit={(v) => onRename(item.key, v)} />
               </div>
-              <NameField value={item.name} label={`Reference name for ${item.filename}`} onCommit={(v) => onRename(item.key, v)} />
-            </div>
-          ))}
+            )
+          })}
           {!full && (
-            <div>
+            <div
+              className={cn(
+                'flex aspect-square w-full flex-col overflow-hidden rounded-xl border border-dashed transition',
+                dragging ? 'border-accent/60 bg-accent/[0.06]' : 'border-white/[0.12]',
+              )}
+            >
               <button
                 type="button"
                 onClick={browse}
-                aria-label="Add reference"
-                className={cn(
-                  'flex aspect-square w-full items-center justify-center rounded-xl border border-dashed text-white/40 transition hover:border-white/25 hover:bg-white/[0.04] hover:text-white',
-                  dragging ? 'border-accent/60 text-accent' : 'border-white/[0.12]',
-                )}
+                aria-label="Upload to assets and attach"
+                title="Upload to assets"
+                className="flex flex-1 flex-col items-center justify-center gap-0.5 text-[10.5px] font-medium text-white/45 transition hover:bg-white/[0.05] hover:text-white"
               >
-                <Plus className="size-5" />
+                <UploadIcon className="size-3.5" />
+                Upload
+              </button>
+              <span className="h-px bg-white/[0.08]" aria-hidden />
+              <button
+                type="button"
+                onClick={onChoose}
+                aria-label="Choose from assets"
+                title="Choose from assets"
+                className="flex flex-1 flex-col items-center justify-center gap-0.5 text-[10.5px] font-medium text-white/45 transition hover:bg-white/[0.05] hover:text-white"
+              >
+                <LibraryBig className="size-3.5" />
+                Assets
               </button>
             </div>
           )}
@@ -237,21 +328,34 @@ export function ReferencesTray({ items, config, onAdd, onRemove, onRename }: Pro
       )}
 
       {items.length > 0 && (
-        <div className="mt-2 flex gap-3 px-1 text-[11px] text-white/35 tabular-nums">
+        <div className="mt-2 flex flex-wrap gap-x-3 gap-y-0.5 px-1 text-[11px] text-white/35 tabular-nums">
           <span className={cn(counts.image >= config.limits.images && 'text-amber-300/80')}>
             {counts.image}/{config.limits.images} images
           </span>
           <span className={cn(counts.video >= config.limits.videos && 'text-amber-300/80')}>
             {counts.video}/{config.limits.videos} videos
+            {seconds.video > 0 && <span className="text-white/25"> · {formatSeconds(seconds.video, 1)} s</span>}
           </span>
           <span className={cn(counts.audio >= config.limits.audios && 'text-amber-300/80')}>
             {counts.audio}/{config.limits.audios} audio
+            {seconds.audio > 0 && <span className="text-white/25"> · {formatSeconds(seconds.audio, 1)} s</span>}
           </span>
           <span className={cn('ml-auto', full && 'text-amber-300/80')}>
             {items.length}/{config.limits.total}
           </span>
         </div>
       )}
+      {warnings.length > 0 && (
+        <ul className="mt-2 space-y-1 rounded-xl border border-amber-400/20 bg-amber-400/[0.05] px-3 py-2 text-[11.5px] leading-snug text-amber-100/85">
+          {warnings.map((w) => (
+            <li key={w} className="flex items-start gap-1.5">
+              <AlertTriangle className="mt-px size-3 shrink-0 text-amber-300" />
+              {w}
+            </li>
+          ))}
+        </ul>
+      )}
     </div>
   )
 }
+

@@ -1,10 +1,85 @@
-import { useId, useState, type ReactNode } from 'react'
-import { ChevronDown } from 'lucide-react'
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
+import { Check, ChevronDown } from 'lucide-react'
 import { cn } from '../lib/utils'
 
 /** React 18 has no typed `inert` prop; an empty-string attribute works at runtime. */
 export function inertProps(inert: boolean): Record<string, string> {
   return inert ? { inert: '' } : {}
+}
+
+const FOCUSABLE =
+  'button:not([disabled]), a[href], input:not([disabled]), textarea:not([disabled]), select:not([disabled]), video[controls], [tabindex]:not([tabindex="-1"])'
+const modalStack: object[] = []
+
+/**
+ * Dialog behaviour shared by stacked modals: scroll lock, initial focus (`[data-autofocus]`),
+ * Tab trap, Escape for the top-most dialog only, and focus restore on close.
+ */
+export function useModal<T extends HTMLElement>(onClose: () => void) {
+  const ref = useRef<T>(null)
+  const closeRef = useRef(onClose)
+  closeRef.current = onClose
+
+  useEffect(() => {
+    const token = {}
+    modalStack.push(token)
+    const prevFocus = document.activeElement as HTMLElement | null
+    const prevOverflow = document.body.style.overflow
+    document.body.style.overflow = 'hidden'
+    const raf = requestAnimationFrame(() => {
+      const el = ref.current
+      if (!el || el.contains(document.activeElement)) return
+      ;(el.querySelector<HTMLElement>('[data-autofocus]') ?? el).focus({ preventScroll: true })
+    })
+    const onKey = (e: KeyboardEvent) => {
+      if (modalStack[modalStack.length - 1] !== token || e.defaultPrevented) return
+      const el = ref.current
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        closeRef.current()
+      } else if (e.key === 'Tab' && el) {
+        const focusables = Array.from(el.querySelectorAll<HTMLElement>(FOCUSABLE)).filter((n) => n.getClientRects().length > 0)
+        if (!focusables.length) return
+        const first = focusables[0]
+        const last = focusables[focusables.length - 1]
+        const inside = el.contains(document.activeElement)
+        if (e.shiftKey && (!inside || document.activeElement === first)) {
+          e.preventDefault()
+          last.focus()
+        } else if (!e.shiftKey && (!inside || document.activeElement === last)) {
+          e.preventDefault()
+          first.focus()
+        }
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => {
+      cancelAnimationFrame(raf)
+      window.removeEventListener('keydown', onKey)
+      const i = modalStack.indexOf(token)
+      if (i >= 0) modalStack.splice(i, 1)
+      document.body.style.overflow = prevOverflow
+      prevFocus?.focus?.({ preventScroll: true })
+    }
+  }, [])
+
+  return ref
+}
+
+/** Visual checkbox; pair it with a control that carries the checked state for assistive tech. */
+export function CheckMark({ checked, className }: { checked: boolean; className?: string }) {
+  return (
+    <span
+      aria-hidden
+      className={cn(
+        'flex size-[18px] shrink-0 items-center justify-center rounded-[5px] border transition-colors',
+        checked ? 'border-accent bg-accent text-accent-ink' : 'border-white/30 bg-black/40 text-transparent',
+        className,
+      )}
+    >
+      <Check className="size-3" strokeWidth={3} />
+    </span>
+  )
 }
 
 export function Label({ children, hint, htmlFor }: { children: ReactNode; hint?: ReactNode; htmlFor?: string }) {
@@ -18,14 +93,26 @@ export function Label({ children, hint, htmlFor }: { children: ReactNode; hint?:
   )
 }
 
-export function Tooltip({ content, children, side = 'top' }: { content: ReactNode; children: ReactNode; side?: 'top' | 'bottom' }) {
+export function Tooltip({
+  content,
+  children,
+  side = 'top',
+  align = 'center',
+}: {
+  content: ReactNode
+  children: ReactNode
+  side?: 'top' | 'bottom'
+  /** `end` anchors the bubble to the trigger's right edge (for triggers near a container edge). */
+  align?: 'center' | 'end'
+}) {
   return (
     <span className="group/tt relative inline-flex">
       {children}
       <span
         role="tooltip"
         className={cn(
-          'pointer-events-none absolute left-1/2 z-50 w-max max-w-[240px] -translate-x-1/2 rounded-lg border border-white/10 bg-[#1b1b1f] px-2.5 py-1.5 text-[11.5px] leading-snug font-normal text-white/80 opacity-0 shadow-xl shadow-black/50 transition duration-150 group-focus-within/tt:opacity-100 group-hover/tt:opacity-100',
+          'pointer-events-none absolute z-50 w-max max-w-[240px] rounded-lg border border-white/10 bg-[#1b1b1f] px-2.5 py-1.5 text-[11.5px] leading-snug font-normal text-white/80 opacity-0 shadow-xl shadow-black/50 transition duration-150 group-focus-within/tt:opacity-100 group-hover/tt:opacity-100',
+          align === 'center' ? 'left-1/2 -translate-x-1/2' : 'right-0',
           side === 'top' ? 'bottom-full mb-2 translate-y-1 group-hover/tt:translate-y-0' : 'top-full mt-2 -translate-y-1 group-hover/tt:translate-y-0',
         )}
       >

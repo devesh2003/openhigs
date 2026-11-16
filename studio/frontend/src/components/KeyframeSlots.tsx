@@ -1,22 +1,28 @@
 import { useRef, useState } from 'react'
-import { AlertTriangle, ImagePlus, X } from 'lucide-react'
+import { AlertTriangle, LibraryBig, Upload as UploadIcon, X } from 'lucide-react'
 import type { KeyframeSlot, RefItem } from '../hooks/useComposer'
 import { cn } from '../lib/utils'
 import { ProgressRing } from './ReferencesTray'
+
+const slotBtn =
+  'inline-flex h-7 items-center gap-1 rounded-lg border px-2 text-[11px] font-medium backdrop-blur transition focus-visible:opacity-100'
 
 function Slot({
   label,
   item,
   onFile,
+  onChoose,
   onClear,
 }: {
   label: string
   item: RefItem | null
   onFile: (f: File) => void
+  onChoose: () => void
   onClear: () => void
 }) {
   const inputRef = useRef<HTMLInputElement>(null)
   const [over, setOver] = useState(false)
+  const lower = label.toLowerCase()
 
   return (
     <div className="min-w-0 flex-1">
@@ -38,7 +44,7 @@ function Slot({
         className={cn(
           'group/slot relative aspect-video overflow-hidden rounded-xl border transition',
           item ? 'border-white/10' : 'border-dashed',
-          over ? 'border-accent/60 bg-accent/[0.06]' : !item && 'border-white/[0.12] hover:border-white/25 hover:bg-white/[0.03]',
+          over ? 'border-accent/60 bg-accent/[0.06]' : !item && 'border-white/[0.12] bg-white/[0.015]',
         )}
       >
         <input
@@ -57,18 +63,39 @@ function Slot({
         ) : item ? (
           <div className="flex size-full items-center justify-center px-2 text-center text-[11px] text-white/45">{item.filename}</div>
         ) : null}
-        <button
-          type="button"
-          onClick={() => inputRef.current?.click()}
-          aria-label={item ? `Replace ${label.toLowerCase()}` : `Add ${label.toLowerCase()}`}
+
+        <div
           className={cn(
-            'absolute inset-0 flex flex-col items-center justify-center gap-1 text-[11.5px] transition',
-            item ? 'bg-black/0 text-transparent hover:bg-black/40 hover:text-white/85 focus-visible:bg-black/40 focus-visible:text-white/85' : 'text-white/40 hover:text-white/80',
+            'absolute inset-0 flex flex-col items-center justify-center gap-1.5 transition',
+            item &&
+              'bg-black/0 opacity-0 group-focus-within/slot:bg-black/50 group-focus-within/slot:opacity-100 group-hover/slot:bg-black/50 group-hover/slot:opacity-100',
           )}
         >
-          <ImagePlus className="size-4" />
-          <span className="font-medium">{item ? 'Replace' : label}</span>
-        </button>
+          <span className={cn('text-[11.5px] font-medium', item ? 'text-white/80' : over ? 'text-accent' : 'text-white/45')}>
+            {over ? 'Drop image' : item ? `Replace ${lower}` : label}
+          </span>
+          <div className="flex gap-1.5">
+            <button
+              type="button"
+              onClick={() => inputRef.current?.click()}
+              aria-label={`${item ? 'Replace' : 'Add'} ${lower}: upload to assets`}
+              title="Upload to assets"
+              className={cn(slotBtn, 'border-white/10 bg-white/[0.06] text-white/70 hover:bg-white/15 hover:text-white')}
+            >
+              <UploadIcon className="size-3" /> Upload
+            </button>
+            <button
+              type="button"
+              onClick={onChoose}
+              aria-label={`${item ? 'Replace' : 'Add'} ${lower}: choose from assets`}
+              title="Choose from assets"
+              className={cn(slotBtn, 'border-white/10 bg-white/[0.06] text-white/70 hover:bg-white/15 hover:text-white')}
+            >
+              <LibraryBig className="size-3" /> Assets
+            </button>
+          </div>
+        </div>
+
         {item?.status === 'uploading' && (
           <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-black/55">
             <ProgressRing value={item.progress} />
@@ -83,7 +110,7 @@ function Slot({
           <button
             type="button"
             onClick={onClear}
-            aria-label={`Remove ${label.toLowerCase()}`}
+            aria-label={`Remove ${lower}`}
             className="absolute top-1.5 right-1.5 flex size-5 items-center justify-center rounded-full bg-black/70 text-white/80 opacity-0 backdrop-blur transition group-hover/slot:opacity-100 hover:bg-white hover:text-black focus-visible:opacity-100"
           >
             <X className="size-3" />
@@ -99,15 +126,17 @@ export function KeyframeSlots({
   start,
   end,
   onSet,
+  onChoose,
 }: {
   start: RefItem | null
   end: RefItem | null
   onSet: (slot: KeyframeSlot, file: File | null) => void
+  onChoose: (slot: KeyframeSlot) => void
 }) {
   return (
     <div className="flex gap-3">
-      <Slot label="Start frame" item={start} onFile={(f) => onSet('start', f)} onClear={() => onSet('start', null)} />
-      <Slot label="End frame" item={end} onFile={(f) => onSet('end', f)} onClear={() => onSet('end', null)} />
+      <Slot label="Start frame" item={start} onFile={(f) => onSet('start', f)} onChoose={() => onChoose('start')} onClear={() => onSet('start', null)} />
+      <Slot label="End frame" item={end} onFile={(f) => onSet('end', f)} onChoose={() => onChoose('end')} onClear={() => onSet('end', null)} />
     </div>
   )
 }

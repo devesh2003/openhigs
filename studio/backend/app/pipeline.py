@@ -197,6 +197,7 @@ async def run_draft(mgr: "JobManager", job: Job) -> None:
         "frames": job.frames, "width": job.width, "height": job.height, "aspect": x["aspect"],
         "steps": x["steps"], "quality": p["quality"], "seed": job.seed, "music": p["music"],
         "creativity": p["creativity"], "shots": x.get("shots", p.get("shots", "auto")),
+        "style": x.get("style") or p.get("style") or config.DEFAULT_STYLE,
         "images": lists["image"], "videos": lists["video"], "audios": lists["audio"],
         "start_frame": start_frame, "end_frame": end_frame,
         "output_prefix": f"h3studio/{job.id}",

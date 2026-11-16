@@ -1,3 +1,4 @@
+import { LibraryBig } from 'lucide-react'
 import type { HealthState } from '../hooks/useBackend'
 import { cn } from '../lib/utils'
 import { Tooltip } from './ui'
@@ -6,7 +7,7 @@ type Tone = 'ok' | 'warn' | 'bad' | 'idle'
 
 function Pill({ label, tone, tip }: { label: string; tone: Tone; tip: string }) {
   return (
-    <Tooltip side="bottom" content={tip}>
+    <Tooltip side="bottom" align="end" content={tip}>
       <span
         tabIndex={0}
         className={cn(
@@ -35,7 +36,17 @@ function Pill({ label, tone, tip }: { label: string; tone: Tone; tip: string }) 
   )
 }
 
-export function TopBar({ health, connected, mock }: { health: HealthState; connected: boolean; mock: boolean }) {
+export function TopBar({
+  health,
+  connected,
+  mock,
+  onOpenAssets,
+}: {
+  health: HealthState
+  connected: boolean
+  mock: boolean
+  onOpenAssets: () => void
+}) {
   let pills: Array<{ label: string; tone: Tone; tip: string }>
   if (health.status === 'loading') {
     pills = [{ label: 'Connecting…', tone: 'idle', tip: 'Checking backend health' }]
@@ -67,6 +78,17 @@ export function TopBar({ health, connected, mock }: { health: HealthState; conne
           </span>
         )}
       </a>
+      <nav className="ml-4 mr-auto flex items-center border-l border-white/[0.07] pl-4" aria-label="Studio">
+        <button
+          type="button"
+          onClick={onOpenAssets}
+          aria-haspopup="dialog"
+          className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-white/[0.08] bg-white/[0.03] px-2.5 text-[12.5px] font-medium text-white/75 transition hover:border-white/15 hover:bg-white/[0.07] hover:text-white"
+        >
+          <LibraryBig className="size-3.5" />
+          Assets
+        </button>
+      </nav>
       <div className="ml-3 flex min-w-0 flex-wrap items-center justify-end gap-1.5">
         {health.status === 'ok' && !connected && (
           <Pill label="Live updates paused" tone="idle" tip="Reconnecting to /ws…" />

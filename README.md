@@ -95,6 +95,30 @@ Open `http://<server>/`, write a prompt, drop references into the tray and press
   your raw prompt instead of failing.
 - **Upscale** on a finished card renders a 1080p or 2K version beside the 768p draft.
 
+### Assets and clipping
+
+- **Assets** (top bar) is a persistent library of images, videos and audio. Upload once, reuse in any
+  generation, rename (the name becomes the suggested `@name`) or delete.
+- When attaching references you can **Upload to assets** or **Choose from assets**.
+- **Clip** a video or audio file in the preview player: drag the in/out handles (or press `I` / `O`),
+  loop the selection, then attach the clip (and optionally save it as a new asset). H3 accepts 2-15 s per
+  clip, so anything longer opens the clipper automatically. Clips are re-encoded to H.264 at 24 fps.
+
+### Styles and multi-shot
+
+The prompt enhancer writes a professional, multi-shot brief by default:
+
+- **Style** picks a director profile ([`studio/backend/workflows/styles.json`](studio/backend/workflows/styles.json)):
+  Premium commercial (default), Cinematic film, Luxury & beauty, Energetic social, Natural documentary,
+  or none. Profiles describe camera, light, pacing, performance and sound habits in H3's own camera
+  vocabulary and fill whatever your prompt leaves open; anything you state explicitly still wins.
+- **Shots: Auto** pins a multi-shot edit from the length (5 s: 3 shots, 8 s: 4, 10 s: 5, 12-15 s: 6;
+  one shot when an end frame is set). **Writer decides** lets the LLM choose, or pin 1-10 yourself.
+- **Creativity** defaults to *bold*.
+
+Add your own style by appending `{id, label, description, notes}` to `styles.json`; keep `notes` as
+habits rather than example shots (no `[Shot N]`, timestamps or quoted lines), under 5,000 characters.
+
 Typical times on an H100: a 5 s draft takes about 2-3 min on Fast and 5 min on Standard; a 5 s 2K
 upscale takes several minutes. Jobs run one at a time in a queue.
 
@@ -115,7 +139,8 @@ It accepts images (`image_url` content parts), up to 64k tokens of context, and 
 
 ```bash
 scripts/healthcheck.sh                     # services, endpoints, GPU
-sudo systemctl restart openhigs-studio     # or openhigs-comfyui / openhigs-vllm
+scripts/safe-restart.sh                    # restart the studio API once no generation is running
+sudo systemctl restart openhigs-studio     # or openhigs-comfyui / openhigs-vllm (interrupts jobs)
 tail -f logs/studio.log logs/comfyui.log logs/vllm.log
 ```
 

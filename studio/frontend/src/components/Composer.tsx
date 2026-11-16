@@ -1,12 +1,13 @@
 import { Film, Info, Loader2, Settings2, Sparkles, Wand2 } from 'lucide-react'
-import type { Config, Creativity } from '../api'
+import { resolveStyle, styleOptions, type Config, type Creativity } from '../api'
 import type { HealthState } from '../hooks/useBackend'
-import type { useComposer } from '../hooks/useComposer'
+import { DEFAULT_COMPOSER, type KeyframeSlot, type RefItem, type useComposer } from '../hooks/useComposer'
 import { cn } from '../lib/utils'
-import { AspectPicker, DurationSlider, SeedInput, ShotsStepper } from './Controls'
+import { AspectPicker, DurationSlider, SeedInput, ShotsControl } from './Controls'
 import { KeyframeSlots } from './KeyframeSlots'
 import { PromptInput } from './PromptInput'
 import { ReferencesTray } from './ReferencesTray'
+import { StylePicker } from './StylePicker'
 import { Collapsible, Label, Segmented, Switch, Tooltip } from './ui'
 
 type ComposerApi = ReturnType<typeof useComposer>
@@ -17,12 +18,16 @@ interface Props {
   health: HealthState
   submitting: boolean
   onGenerate: () => void
+  onChooseAssets: (target: 'references' | KeyframeSlot) => void
+  onClipRef: (item: RefItem) => void
 }
 
 const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1)
 
-export function Composer({ config, composer, health, submitting, onGenerate }: Props) {
+export function Composer({ config, composer, health, submitting, onGenerate, onChooseAssets, onClipRef }: Props) {
   const { state, patch, addFiles, removeRef, renameRef, setKeyframe, rollSeed } = composer
+  const styles = styleOptions(config)
+  const style = resolveStyle(state.style, config)
   const uploading =
     state.references.some((r) => r.status === 'uploading') ||
     state.startFrame?.status === 'uploading' ||
@@ -36,7 +41,8 @@ export function Composer({ config, composer, health, submitting, onGenerate }: P
   const advancedSummary = [
     state.takes > 1 ? `${state.takes} takes` : null,
     state.seedLocked && state.seed != null ? `seed ${state.seed}` : null,
-    state.creativity !== 'balanced' ? state.creativity : null,
+    state.creativity !== DEFAULT_COMPOSER.creativity ? state.creativity : null,
+    state.shots === 'writer' ? 'writer shots' : typeof state.shots === 'number' ? `${state.shots} shot${state.shots > 1 ? 's' : ''}` : null,
   ]
     .filter(Boolean)
     .join(' · ')
@@ -51,23 +57,25 @@ export function Composer({ config, composer, health, submitting, onGenerate }: P
     >
       <div className="flex-1 space-y-6 px-5 pt-5 pb-6">
         <section>
-          <div className="mb-2 flex items-center justify-between">
-            <label htmlFor="prompt" className="text-[12px] font-medium tracking-wide text-white/55">
+          <div className="relative mb-2 flex flex-wrap items-center gap-x-1.5 gap-y-1.5">
+            <label htmlFor="prompt" className="mr-auto text-[12px] font-medium tracking-wide text-white/55">
               Prompt
             </label>
+            <StylePicker value={style} options={styles} disabled={!state.enhance} onChange={(id) => patch({ style: id })} />
             <div className="flex items-center gap-2">
               <Tooltip
                 side="bottom"
+                align="end"
                 content={
                   <>
                     <span className="font-medium text-white">Context-IR brief compiler.</span> Rewrites your prompt into a
-                    structured shot brief (camera, light, motion, audio) before generation.
+                    structured shot brief (camera, light, motion, audio) before generation, directed in the chosen style.
                   </>
                 }
               >
                 <span className="flex items-center gap-1.5 text-[12px] text-white/55">
                   <Wand2 className={cn('size-3.5 transition-colors', state.enhance ? 'text-accent' : 'text-white/40')} />
-                  Enhance prompt
+                  Enhance
                 </span>
               </Tooltip>
               <Switch checked={state.enhance} onChange={(v) => patch({ enhance: v })} label="Enhance prompt (Context-IR brief compiler)" />
@@ -84,7 +92,15 @@ export function Composer({ config, composer, health, submitting, onGenerate }: P
 
         <section>
           <Label hint={state.references.length ? 'Click a name to rename' : undefined}>References</Label>
-          <ReferencesTray items={state.references} config={config} onAdd={addFiles} onRemove={removeRef} onRename={renameRef} />
+          <ReferencesTray
+            items={state.references}
+            config={config}
+            onAdd={addFiles}
+            onChoose={() => onChooseAssets('references')}
+            onRemove={removeRef}
+            onRename={renameRef}
+            onClip={onClipRef}
+          />
         </section>
 
         <Collapsible
@@ -98,7 +114,7 @@ export function Composer({ config, composer, health, submitting, onGenerate }: P
             )
           }
         >
-          <KeyframeSlots start={state.startFrame} end={state.endFrame} onSet={setKeyframe} />
+          <KeyframeSlots start={state.startFrame} end={state.endFrame} onSet={setKeyframe} onChoose={onChooseAssets} />
         </Collapsible>
 
         <DurationSlider value={state.duration} onChange={(duration) => patch({ duration })} config={config} />
@@ -158,7 +174,7 @@ export function Composer({ config, composer, health, submitting, onGenerate }: P
               options={config.creativity.map((c) => ({ value: c, label: cap(c) }))}
             />
           </div>
-          <ShotsStepper value={state.shots} onChange={(shots) => patch({ shots })} />
+          <ShotsControl value={state.shots} onChange={(shots) => patch({ shots })} showWriter={config.shot_modes?.includes('writer') ?? true} />
         </Collapsible>
       </div>
 

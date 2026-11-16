@@ -225,6 +225,47 @@ class DraftIRTests(BuilderTestCase):
         self.assertEqual(g["14"]["inputs"]["model"], ["10", 0])
         self.assertEqual(g["14"]["inputs"]["steps"], 8)
 
+    def test_default_style_adds_director(self):
+        g, out = builder.build_draft(base(enhance=True))
+        self.assertWellFormed(g, out)
+        self.assertEqual(g["3"]["inputs"]["director"], [builder._IR_DIRECTOR, 0])
+        node = g[builder._IR_DIRECTOR]
+        self.assertEqual(node["class_type"], "OpenH3IRDirector")
+        profile = json.loads(node["inputs"]["profile"])
+        self.assertEqual(profile["name"], "Premium commercial")
+        self.assertIn("Push In", profile["notes"])
+
+    def test_style_choice_and_none(self):
+        g, _ = builder.build_draft(base(enhance=True, style="luxury"))
+        self.assertEqual(json.loads(g[builder._IR_DIRECTOR]["inputs"]["profile"])["name"], "Luxury & beauty")
+        g, _ = builder.build_draft(base(enhance=True, style="none"))
+        self.assertNotIn(builder._IR_DIRECTOR, g)
+        self.assertNotIn("director", g["3"]["inputs"])
+        with self.assertRaises(ValueError):
+            builder.build_draft(base(enhance=True, style="nope"))
+
+    def test_style_notes_follow_openh3ir_rules(self):
+        styles = builder.styles()
+        self.assertEqual(len({s["id"] for s in styles}), len(styles))
+        for s in styles:
+            notes = s["notes"]
+            self.assertLessEqual(len(notes), 5000, s["id"])
+            self.assertNotIn("[Shot", notes, s["id"])
+            self.assertNotRegex(notes, r"\d\d:\d\d", s["id"])
+            self.assertNotIn('"', notes, s["id"])
+
+    def test_auto_shots_scale_with_length(self):
+        for frames, shots in ((124, "3"), (192, "4"), (243, "5"), (294, "6"), (362, "6")):
+            g, _ = builder.build_draft(base(enhance=True, frames=frames))
+            self.assertEqual(g["3"]["inputs"]["shots"], shots, frames)
+            self.assertGreaterEqual(frames / 24 / int(shots), 1.2)
+        g, _ = builder.build_draft(base(enhance=True, shots="writer"))
+        self.assertEqual(g["3"]["inputs"]["shots"], "auto")
+        g, _ = builder.build_draft(base(enhance=True, start_frame="s.png", end_frame="e.png"))
+        self.assertEqual(g["3"]["inputs"]["shots"], "1")
+        g, _ = builder.build_draft(base(enhance=False, shots="writer"))
+        self.assertWellFormed(g, _)
+
     def test_non_native_canvases_pin_megapixels(self):
         sizes = {"21:9": (1504, 640), "16:9": (1344, 768), "4:3": (1152, 864), "1:1": (992, 992),
                  "3:4": (864, 1152), "9:16": (768, 1344)}

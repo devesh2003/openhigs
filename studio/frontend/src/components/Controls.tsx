@@ -1,7 +1,8 @@
+import { useRef } from 'react'
 import { Dices, Lock, LockOpen, Minus, Plus } from 'lucide-react'
-import type { Aspect, Config } from '../api'
+import type { Aspect, Config, Shots } from '../api'
 import { cn, formatSeconds, snapFrames } from '../lib/utils'
-import { Label, Tooltip } from './ui'
+import { Label, Segmented, Tooltip } from './ui'
 
 export function DurationSlider({ value, onChange, config }: { value: number; onChange: (v: number) => void; config: Config }) {
   const [min, max] = config.duration_range
@@ -183,38 +184,55 @@ export function SeedInput({
   )
 }
 
-export function ShotsStepper({ value, onChange }: { value: 'auto' | number; onChange: (v: 'auto' | number) => void }) {
-  const dec = () => {
-    if (value === 'auto') return
-    onChange(value <= 1 ? 'auto' : value - 1)
-  }
-  const inc = () => onChange(value === 'auto' ? 1 : Math.min(10, value + 1))
+type ShotsMode = 'auto' | 'writer' | 'fixed'
+
+export function ShotsControl({ value, onChange, showWriter = true }: { value: Shots; onChange: (v: Shots) => void; showWriter?: boolean }) {
+  const mode: ShotsMode = value === 'auto' || value === 'writer' ? value : 'fixed'
+  const lastFixed = useRef(typeof value === 'number' ? value : 3)
+  if (typeof value === 'number') lastFixed.current = value
+  const count = typeof value === 'number' ? value : lastFixed.current
+  const hint =
+    mode === 'auto' ? 'Pro pacing from the duration' : mode === 'writer' ? 'The brief writer decides freely' : `Exactly ${count} shot${count > 1 ? 's' : ''}`
+  const options: Array<{ value: ShotsMode; label: string; title: string }> = [
+    { value: 'auto', label: 'Auto (multi-shot)', title: 'Professional multi-shot count chosen from the duration' },
+    ...(showWriter || mode === 'writer' ? [{ value: 'writer' as const, label: 'Writer decides', title: 'Let the brief writer pick the shot count' }] : []),
+    { value: 'fixed', label: 'Fixed', title: 'Choose an exact number of shots (1–10)' },
+  ]
   return (
     <div>
-      <Label hint="Auto lets the brief decide">Shots</Label>
-      <div className="flex h-9 items-center rounded-xl border border-white/[0.07] bg-white/[0.03] p-1">
-        <button
-          type="button"
-          onClick={dec}
-          disabled={value === 'auto'}
-          aria-label="Fewer shots"
-          className="flex size-7 items-center justify-center rounded-lg text-white/60 transition hover:bg-white/[0.07] hover:text-white disabled:opacity-30"
-        >
-          <Minus className="size-3.5" />
-        </button>
-        <div className="flex-1 text-center text-[13px] font-medium tabular-nums" aria-live="polite">
-          {value === 'auto' ? <span className="text-accent/90">Auto</span> : `${value} shot${value > 1 ? 's' : ''}`}
+      <Label hint={hint}>Shots</Label>
+      <Segmented<ShotsMode>
+        ariaLabel="Shots"
+        size="sm"
+        value={mode}
+        onChange={(m) => onChange(m === 'fixed' ? lastFixed.current : m)}
+        options={options}
+      />
+      {mode === 'fixed' && (
+        <div className="animate-fade-in mt-2 flex h-9 items-center rounded-xl border border-white/[0.07] bg-white/[0.03] p-1">
+          <button
+            type="button"
+            onClick={() => onChange(Math.max(1, count - 1))}
+            disabled={count <= 1}
+            aria-label="Fewer shots"
+            className="flex size-7 items-center justify-center rounded-lg text-white/60 transition hover:bg-white/[0.07] hover:text-white disabled:opacity-30"
+          >
+            <Minus className="size-3.5" />
+          </button>
+          <div className="flex-1 text-center text-[13px] font-medium tabular-nums" aria-live="polite">
+            {count} shot{count > 1 ? 's' : ''}
+          </div>
+          <button
+            type="button"
+            onClick={() => onChange(Math.min(10, count + 1))}
+            disabled={count >= 10}
+            aria-label="More shots"
+            className="flex size-7 items-center justify-center rounded-lg text-white/60 transition hover:bg-white/[0.07] hover:text-white disabled:opacity-30"
+          >
+            <Plus className="size-3.5" />
+          </button>
         </div>
-        <button
-          type="button"
-          onClick={inc}
-          disabled={value === 10}
-          aria-label="More shots"
-          className="flex size-7 items-center justify-center rounded-lg text-white/60 transition hover:bg-white/[0.07] hover:text-white disabled:opacity-30"
-        >
-          <Plus className="size-3.5" />
-        </button>
-      </div>
+      )}
     </div>
   )
 }

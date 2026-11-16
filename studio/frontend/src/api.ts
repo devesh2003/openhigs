@@ -17,6 +17,16 @@ export interface QualityOption {
   steps: number
 }
 
+/** Director profile for the prompt enhancer. `"none"` is always accepted by the backend. */
+export interface StyleOption {
+  id: string
+  label: string
+  description?: string
+}
+
+/** `auto` = professional multi-shot count from the duration, `writer` = LLM decides freely. */
+export type Shots = 'auto' | 'writer' | number
+
 export interface Config {
   aspect_ratios: Aspect[]
   draft_sizes: Partial<Record<Exclude<Aspect, 'auto'>, [number, number]>>
@@ -37,8 +47,17 @@ export interface Config {
   llm_ready: boolean
   comfy_ready: boolean
   gpu_ready: boolean
+  styles?: StyleOption[]
+  default_style?: string
+  shot_modes?: string[]
 }
 
+export interface ClipRange {
+  start_s: number
+  end_s: number
+}
+
+/** v2 fields are optional so cached v1 uploads (localStorage) still type-check. */
 export interface Upload {
   id: string
   kind: UploadKind
@@ -48,6 +67,25 @@ export interface Upload {
   width: number | null
   height: number | null
   duration_s: number | null
+  name?: string
+  size?: number | null
+  is_asset?: boolean
+  source_id?: string | null
+  clip?: ClipRange | null
+  created_at?: string
+}
+
+export interface Asset extends Upload {
+  name: string
+  is_asset: boolean
+}
+
+export interface ClipRequest {
+  source_id: string
+  start_s: number
+  end_s: number
+  save_as_asset: boolean
+  name?: string
 }
 
 export interface ReferenceParam {
@@ -65,7 +103,9 @@ export interface GenerateRequest {
   seed: number | null
   music: Music
   creativity: Creativity
-  shots: 'auto' | number
+  shots: Shots
+  /** Style id or `"none"`; only applied when `enhance` is true. */
+  style?: string
   references: ReferenceParam[]
   start_frame: string | null
   end_frame: string | null
@@ -121,6 +161,15 @@ export class ApiError extends Error {
   }
 }
 
+export const BUILTIN_STYLES: StyleOption[] = [
+  { id: 'commercial', label: 'Premium commercial', description: 'Polished product-ad look: clean light, confident camera, hero moments.' },
+  { id: 'cinematic', label: 'Cinematic film', description: 'Film language: motivated light, deliberate lenses and blocking.' },
+  { id: 'luxury', label: 'Luxury & beauty', description: 'Slow, glossy and sensual; macro detail and soft highlights.' },
+  { id: 'energetic', label: 'Energetic social', description: 'Punchy motion, quick cuts and bold framing for social feeds.' },
+  { id: 'documentary', label: 'Natural documentary', description: 'Observational, natural light, handheld honesty.' },
+  { id: 'none', label: 'No style', description: 'Enhance the prompt without a director profile.' },
+]
+
 export const DEFAULT_CONFIG: Config = {
   aspect_ratios: ['auto', '21:9', '16:9', '4:3', '1:1', '3:4', '9:16'],
   draft_sizes: {
@@ -145,25 +194,46 @@ export const DEFAULT_CONFIG: Config = {
   llm_ready: false,
   comfy_ready: false,
   gpu_ready: false,
+  styles: BUILTIN_STYLES,
+  default_style: 'commercial',
+  shot_modes: ['auto', 'writer'],
+}
+
+/** Styles to offer: the backend list (plus `none`, which is always valid) or the built-in fallback. */
+export function styleOptions(config: Config): StyleOption[] {
+  const list = config.styles?.length ? config.styles : BUILTIN_STYLES
+  return list.some((s) => s.id === 'none') ? list : [...list, BUILTIN_STYLES[BUILTIN_STYLES.length - 1]]
+}
+
+/** A known style id; falls back to the configured default for null/unknown ids. */
+export function resolveStyle(style: string | null | undefined, config: Config): string {
+  const options = styleOptions(config)
+  if (style && options.some((s) => s.id === style)) return style
+  const def = config.default_style
+  return def && options.some((s) => s.id === def) ? def : (options[0]?.id ?? 'commercial')
 }
 
 export const isMock =
   typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('mock') === '1'
 
+function errorMessage(body: unknown): string | null {
+  if (body && typeof body === 'object' && 'detail' in body) {
+    const detail = (body as { detail: unknown }).detail
+    if (typeof detail === 'string') return detail
+    if (Array.isArray(detail))
+      return detail
+        .map((d) => (d && typeof d === 'object' && 'msg' in d ? String((d as { msg: unknown }).msg) : String(d)))
+        .join('; ')
+  } else if (body && typeof body === 'object' && 'error' in body) {
+    return String((body as { error: unknown }).error)
+  }
+  return null
+}
+
 async function parseError(res: Response): Promise<ApiError> {
   let message = `${res.status} ${res.statusText}`.trim()
   try {
-    const body: unknown = await res.json()
-    if (body && typeof body === 'object' && 'detail' in body) {
-      const detail = (body as { detail: unknown }).detail
-      if (typeof detail === 'string') message = detail
-      else if (Array.isArray(detail))
-        message = detail
-          .map((d) => (d && typeof d === 'object' && 'msg' in d ? String((d as { msg: unknown }).msg) : String(d)))
-          .join('; ')
-    } else if (body && typeof body === 'object' && 'error' in body) {
-      message = String((body as { error: unknown }).error)
-    }
+    message = errorMessage(await res.json()) ?? message
   } catch {
     /* non-JSON error body */
   }
@@ -197,16 +267,24 @@ function readUploadCache(): Record<string, Upload> {
   }
 }
 
-export function rememberUpload(u: Upload) {
+export function rememberUploads(list: Upload[]) {
+  if (!list.length) return
   try {
     const cache = readUploadCache()
-    cache[u.id] = u
+    for (const u of list) {
+      delete cache[u.id]
+      cache[u.id] = u
+    }
     const entries = Object.entries(cache)
     const trimmed = entries.length > 300 ? Object.fromEntries(entries.slice(-300)) : cache
     localStorage.setItem(UPLOAD_CACHE_KEY, JSON.stringify(trimmed))
   } catch {
     /* storage full or unavailable */
   }
+}
+
+export function rememberUpload(u: Upload) {
+  rememberUploads([u])
 }
 
 export function lookupUpload(id: string): Upload | null {
@@ -224,25 +302,37 @@ interface Client {
   cancel(id: string): Promise<Job>
   remove(id: string): Promise<void>
   upload(file: File, onProgress?: (fraction: number) => void, signal?: AbortSignal): Promise<Upload>
+  listAssets(kind?: UploadKind): Promise<Asset[]>
+  uploadAsset(file: File, onProgress?: (fraction: number) => void, signal?: AbortSignal, name?: string): Promise<Asset>
+  renameAsset(id: string, name: string): Promise<Asset>
+  deleteAsset(id: string): Promise<void>
+  saveAsset(id: string): Promise<Asset>
+  clip(req: ClipRequest): Promise<Upload>
   subscribe(onMessage: (msg: WsMessage) => void, onStatus: (connected: boolean) => void): () => void
 }
 
-function uploadXhr(file: File, onProgress?: (f: number) => void, signal?: AbortSignal): Promise<Upload> {
+function uploadXhr<T>(
+  path: string,
+  file: File,
+  onProgress?: (f: number) => void,
+  signal?: AbortSignal,
+  name?: string,
+): Promise<T> {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest()
     const form = new FormData()
     form.append('file', file)
-    xhr.open('POST', '/api/uploads')
+    if (name) form.append('name', name)
+    xhr.open('POST', path)
     xhr.responseType = 'json'
     xhr.upload.onprogress = (e) => {
       if (e.lengthComputable && onProgress) onProgress(e.loaded / e.total)
     }
     xhr.onload = () => {
       if (xhr.status >= 200 && xhr.status < 300) {
-        resolve(xhr.response as Upload)
+        resolve(xhr.response as T)
       } else {
-        const body = xhr.response as { detail?: unknown } | null
-        const msg = typeof body?.detail === 'string' ? body.detail : `Upload failed (${xhr.status})`
+        const msg = errorMessage(xhr.response) ?? (xhr.status === 413 ? 'File is too large' : `Upload failed (${xhr.status})`)
         reject(new ApiError(msg, xhr.status))
       }
     }
@@ -314,7 +404,17 @@ const realClient: Client = {
   remove: async (id) => {
     await request<{ ok: boolean }>(`/api/jobs/${encodeURIComponent(id)}`, { method: 'DELETE' })
   },
-  upload: uploadXhr,
+  upload: (file, onProgress, signal) => uploadXhr<Upload>('/api/uploads', file, onProgress, signal),
+  listAssets: async (kind) =>
+    (await request<{ assets: Asset[] }>(`/api/assets${kind ? `?kind=${encodeURIComponent(kind)}` : ''}`)).assets,
+  uploadAsset: (file, onProgress, signal, name) => uploadXhr<Asset>('/api/assets', file, onProgress, signal, name),
+  renameAsset: (id, name) =>
+    request<Asset>(`/api/assets/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify({ name }) }),
+  deleteAsset: async (id) => {
+    await request<{ ok: boolean }>(`/api/assets/${encodeURIComponent(id)}`, { method: 'DELETE' })
+  },
+  saveAsset: (id) => request<Asset>(`/api/assets/${encodeURIComponent(id)}/save`, { method: 'POST' }),
+  clip: (req) => request<Upload>('/api/clip', { method: 'POST', body: JSON.stringify(req) }),
   subscribe: subscribeWs,
 }
 
@@ -337,6 +437,32 @@ export const api: Client = {
   remove: async (id) => (await getClient()).remove(id),
   upload: async (file, onProgress, signal) => {
     const u = await (await getClient()).upload(file, onProgress, signal)
+    rememberUpload(u)
+    return u
+  },
+  listAssets: async (kind) => {
+    const list = await (await getClient()).listAssets(kind)
+    rememberUploads(list)
+    return list
+  },
+  uploadAsset: async (file, onProgress, signal, name) => {
+    const a = await (await getClient()).uploadAsset(file, onProgress, signal, name)
+    rememberUpload(a)
+    return a
+  },
+  renameAsset: async (id, name) => {
+    const a = await (await getClient()).renameAsset(id, name)
+    rememberUpload(a)
+    return a
+  },
+  deleteAsset: async (id) => (await getClient()).deleteAsset(id),
+  saveAsset: async (id) => {
+    const a = await (await getClient()).saveAsset(id)
+    rememberUpload(a)
+    return a
+  },
+  clip: async (req) => {
+    const u = await (await getClient()).clip(req)
     rememberUpload(u)
     return u
   },

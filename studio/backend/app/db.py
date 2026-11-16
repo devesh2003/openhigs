@@ -16,8 +16,16 @@ JSON_JOB_COLUMNS = {"params", "extra"}
 
 UPLOAD_COLUMNS = [
     "id", "kind", "filename", "ext", "mime", "size", "width", "height", "duration_s",
-    "has_thumb", "created_at",
+    "has_thumb", "created_at", "is_asset", "name", "source_id", "clip_start", "clip_end",
 ]
+# Columns added after the first release; existing databases get them via ALTER TABLE.
+UPLOAD_MIGRATIONS = {
+    "is_asset": "INTEGER NOT NULL DEFAULT 0",
+    "name": "TEXT",
+    "source_id": "TEXT",
+    "clip_start": "REAL",
+    "clip_end": "REAL",
+}
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS jobs (
@@ -69,6 +77,11 @@ class Database:
         self._conn.execute("PRAGMA journal_mode=WAL")
         self._conn.execute("PRAGMA synchronous=NORMAL")
         self._conn.executescript(SCHEMA)
+        have = {r["name"] for r in self._conn.execute("PRAGMA table_info(uploads)")}
+        for col, decl in UPLOAD_MIGRATIONS.items():
+            if col not in have:
+                self._conn.execute(f"ALTER TABLE uploads ADD COLUMN {col} {decl}")
+        self._conn.execute("CREATE INDEX IF NOT EXISTS uploads_assets ON uploads(is_asset, created_at)")
 
     def close(self) -> None:
         with self._lock:
@@ -112,10 +125,34 @@ class Database:
         with self._lock:
             self._conn.execute(
                 f"INSERT OR REPLACE INTO uploads ({','.join(UPLOAD_COLUMNS)}) VALUES ({placeholders})",
-                [data.get(c) for c in UPLOAD_COLUMNS],
+                [int(bool(data.get(c))) if c == "is_asset" else data.get(c) for c in UPLOAD_COLUMNS],
             )
 
     def get_upload(self, upload_id: str) -> dict[str, Any] | None:
         with self._lock:
             row = self._conn.execute("SELECT * FROM uploads WHERE id = ?", (upload_id,)).fetchone()
         return dict(row) if row else None
+
+    def list_assets(self, kind: str | None = None) -> list[dict[str, Any]]:
+        query = "SELECT * FROM uploads WHERE is_asset = 1"
+        args: tuple[Any, ...] = ()
+        if kind:
+            query += " AND kind = ?"
+            args = (kind,)
+        with self._lock:
+            rows = self._conn.execute(query + " ORDER BY created_at DESC", args).fetchall()
+        return [dict(r) for r in rows]
+
+    def update_upload(self, upload_id: str, **fields: Any) -> None:
+        cols = [c for c in fields if c in UPLOAD_COLUMNS and c != "id"]
+        if not cols:
+            return
+        with self._lock:
+            self._conn.execute(
+                f"UPDATE uploads SET {', '.join(f'{c} = ?' for c in cols)} WHERE id = ?",
+                [fields[c] for c in cols] + [upload_id],
+            )
+
+    def delete_upload(self, upload_id: str) -> None:
+        with self._lock:
+            self._conn.execute("DELETE FROM uploads WHERE id = ?", (upload_id,))

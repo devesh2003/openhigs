@@ -76,3 +76,54 @@ Response: `{"jobs":[Job, ...]}` (one job per take).
 ## WS /ws
 Server pushes `{"type":"job","job":Job}` on every change (including upscale jobs, which carry `parent_id`).
 Client may send nothing. Reconnect with backoff.
+
+---
+
+# Assets, clipping and styles (v2)
+
+All existing endpoints keep working unchanged. An Asset is an Upload that persists in the library.
+Every Upload/Asset id is usable as `references[].upload_id`, `start_frame` and `end_frame` in /api/generate.
+
+## Asset object
+```json
+{"id":"u_ab12","kind":"image|video|audio","filename":"bottle.png","name":"bottle",
+ "url":"/media/uploads/u_ab12.png","thumb_url":"/media/uploads/u_ab12_thumb.jpg",
+ "width":2048,"height":2048,"duration_s":null,"size":123456,
+ "is_asset":true,"source_id":null,"clip":null,"created_at":"2026-11-16T05:00:00Z"}
+```
+`clip` is `{"start_s":3.2,"end_s":9.7}` for clipped media, else null. `source_id` is the media the clip was
+cut from (its immediate parent, which may itself be a clip) and `clip` times are relative to it.
+`styles` in /api/config lists real profiles only; `"none"` is always accepted and the UI shows it as "No style".
+`name` defaults to the filename stem, sanitized to `[a-z0-9-_]` (max 40 chars), and is the suggested `@name`.
+Upload responses (POST /api/uploads) now also include `name`, `size`, `is_asset:false`, `source_id`, `clip`, `created_at`.
+
+## GET /api/assets?kind=image|video|audio   -> `{"assets":[Asset,...]}` newest first (kind optional)
+## POST /api/assets  (multipart: `file`, optional `name`) -> Asset   (same validation as /api/uploads, 500 MB cap)
+## PATCH /api/assets/{id}  body `{"name":"hero-bottle"}` -> Asset (400 if the name has no letter or digit)
+## DELETE /api/assets/{id} -> `{"ok":true}`; 409 `{"detail":"..."}` if a queued/running job uses it
+## POST /api/assets/{id}/save -> Asset    (promote an existing non-asset Upload or clip into the library)
+
+## POST /api/clip
+Trim a video or audio Upload/Asset to a sub-range. Output is re-encoded for H3: video h264 24 fps
+(yuv420p, source resolution capped to 1920 on the long side) with AAC audio if the source has audio;
+audio sources become 48 kHz AAC in .m4a.
+```json
+{"source_id":"u_ab12","start_s":3.2,"end_s":9.7,"save_as_asset":true,"name":"pour-closeup"}
+```
+-> Upload/Asset of the clip (`is_asset` = save_as_asset). Rules: 2.0 <= end_s - start_s <= 15.0,
+0 <= start_s < end_s <= source duration (+0.05 s tolerance). 400 with a clear message otherwise.
+Typical latency: 1-10 s.
+
+## Styles (director profiles for the prompt enhancer)
+`GET /api/config` gains:
+```json
+"styles":[{"id":"commercial","label":"Premium commercial","description":"..."}, ...],
+"default_style":"commercial",
+"shot_modes":["auto","writer"]
+```
+`POST /api/generate` accepts two new optional fields:
+- `"style"`: a style id or `"none"` (default `"commercial"`). Only applies when `enhance` is true.
+- `"shots"`: as before (`"auto"` or 1..10) plus `"writer"`. `"auto"` now means a professional
+  multi-shot count chosen from the duration (5 s: 3 shots, 8 s: 4, 10 s: 5, 12-15 s: 6; 1 shot when an
+  end frame is set). `"writer"` lets the LLM decide freely (the old auto).
+Default `creativity` in the UI becomes `"bold"`.

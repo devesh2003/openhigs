@@ -1,6 +1,7 @@
 """Configuration: <repo>/.env (process env overrides) plus static studio constants."""
 from __future__ import annotations
 
+import json
 import logging
 import os
 import sys
@@ -89,6 +90,18 @@ QUALITIES = [
 QUALITY_STEPS = {q["id"]: q["steps"] for q in QUALITIES}
 CREATIVITY = ["restrained", "balanced", "bold", "extreme"]
 MUSIC = ["auto", "none"]
+SHOT_MODES = ["auto", "writer"]
+STYLES_FILE = BACKEND_DIR / "workflows" / "styles.json"
+DEFAULT_STYLE = "commercial"
+
+
+def styles() -> list[dict[str, str]]:
+    """Prompt-enhancer styles (director profiles) without their notes, for the UI."""
+    try:
+        data = json.loads(STYLES_FILE.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    return [{"id": s["id"], "label": s["label"], "description": s.get("description", "")} for s in data]
 LIMITS = {"images": 9, "videos": 3, "audios": 3, "total": 12, "prompt_chars": 7000, "takes": 4}
 REF_MEDIA_SECONDS = (2.0, 15.0)  # per video/audio reference
 REF_MEDIA_TOTAL_SECONDS = 15.0  # per type

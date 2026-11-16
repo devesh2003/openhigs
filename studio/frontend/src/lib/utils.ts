@@ -35,6 +35,44 @@ export function sanitizeName(raw: string): string {
   return raw.toLowerCase().replace(/[^a-z0-9_-]/g, '')
 }
 
+/** Max length of an asset / @reference name (matches the backend's asset name rule). */
+export const NAME_MAX = 40
+
+/** Suggested @name from a filename stem, mirroring the backend's asset `name` default. */
+export function nameFromFilename(filename: string): string {
+  const stem = filename.replace(/\.[^.]*$/, '')
+  return sanitizeName(stem.replace(/[\s.]+/g, '-'))
+    .replace(/-{2,}/g, '-')
+    .replace(/^[-_]+|[-_]+$/g, '')
+    .slice(0, NAME_MAX)
+}
+
+/** Video/audio references and clips must be within this range (seconds). */
+export const CLIP_MIN_S = 2
+export const CLIP_MAX_S = 15
+/** Backend tolerance on media durations. */
+export const DURATION_TOLERANCE_S = 0.05
+
+export function isOverClipMax(duration: number | null | undefined): boolean {
+  return duration != null && duration > CLIP_MAX_S + DURATION_TOLERANCE_S
+}
+
+/** `m:ss.t` clock with tenths, e.g. 0:03.2 or 1:04.0. */
+export function formatClock(seconds: number): string {
+  const t = Math.max(0, Math.round(seconds * 10) / 10)
+  const m = Math.floor(t / 60)
+  const s = t - m * 60
+  return `${m}:${s.toFixed(1).padStart(4, '0')}`
+}
+
+export function formatBytes(bytes: number | null | undefined): string {
+  if (bytes == null || !Number.isFinite(bytes)) return ''
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 ** 2) return `${(bytes / 1024).toFixed(0)} KB`
+  if (bytes < 1024 ** 3) return `${(bytes / 1024 ** 2).toFixed(1)} MB`
+  return `${(bytes / 1024 ** 3).toFixed(2)} GB`
+}
+
 export function aspectToRatio(aspect: Aspect | null | undefined, config: Config): number {
   if (!aspect || aspect === 'auto') return 16 / 9
   const size = config.draft_sizes[aspect]

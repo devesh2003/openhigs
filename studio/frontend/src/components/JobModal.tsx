@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { Check, ChevronDown, ChevronLeft, ChevronRight, Copy, Download, SlidersHorizontal, X } from 'lucide-react'
-import type { Config, Resolution } from '../api'
+import { styleOptions, type Config, type Resolution } from '../api'
 import type { ClientJob } from '../hooks/useJobs'
 import { activeUpscales, downloadName, elapsedFor, pickVersion, playableVersions } from '../lib/jobs'
 import { cn, copyText, formatElapsed, formatSeconds, resLabel } from '../lib/utils'
@@ -303,6 +303,9 @@ export function JobModal({ job, config, version, onClose, onPrev, onNext, onDele
 
             <div className="flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-white/30">
               <span>{job.params.enhance ? 'Enhanced' : 'Raw prompt'}</span>
+              {job.params.enhance && job.params.style && (
+                <span>Style: {styleOptions(config).find((s) => s.id === job.params.style)?.label ?? job.params.style}</span>
+              )}
               <span>Music: {job.params.music}</span>
               <span>Creativity: {job.params.creativity}</span>
               <span>Shots: {String(job.params.shots)}</span>

@@ -61,6 +61,7 @@ _D_LORA, _D_NOISE, _D_GUIDER, _D_SCHED, _D_SAMPLER = "10", "11", "12", "14", "15
 _D_SAVE, _D_BRIEF = "18", "19"
 # draft_ir.json
 _IR_SETUP, _IR_MEDIA, _IR_MAIN = "1", "2", "3"
+_IR_DIRECTOR = "90"  # added only when a style is chosen
 # draft_raw.json
 _RAW_UNET, _RAW_VAE, _RAW_AUDIO_VAE = "1", "3", "4"
 _RAW_REF2VA, _RAW_I2V, _RAW_START, _RAW_END, _RAW_PROMPT = "5", "6", "7", "8", "9"
@@ -69,6 +70,12 @@ _UP_LOAD, _UP_DRAFT, _UP_PROMPT, _UP_COND = "1", "2", "10", "11"
 _UP_UPSCALE, _UP_NOISE, _UP_FINISH, _UP_SAVE = "14", "17", "22", "23"
 
 _TEMPLATE_CACHE: dict[str, dict] = {}
+
+STYLES_FILE = Path(__file__).resolve().parent / "styles.json"
+DEFAULT_STYLE = "commercial"
+# Professional multi-shot counts for shots="auto", by clip length (upper bound in seconds, shots).
+# Keeps every shot >= ~1.7 s, above OpenH3-IR's 1.2 s minimum hold.
+AUTO_SHOTS = ((5.5, 3), (8.2, 4), (11.0, 5), (float("inf"), 6))
 
 _SPEAKS_OPEN = '@speaks("'
 _SPEAKS_CLOSE = '")'
@@ -139,7 +146,16 @@ def _build_draft_ir(p: dict) -> tuple[dict, dict]:
     main["megapixels"] = _ir_megapixels(aspect, width, height)
     main["creativity"] = _creativity(p)
     main["silent"] = _silent(p)
-    main["shots"] = _shots(p)
+    main["shots"] = _shots(p, frames)
+    style = _style(p)
+    if style is not None:
+        g[_IR_DIRECTOR] = {
+            "class_type": "OpenH3IRDirector",
+            "inputs": {"profile": json.dumps({"name": style["label"], "notes": style["notes"]},
+                                             ensure_ascii=False)},
+            "_meta": {"title": f"Director: {style['label']}"},
+        }
+        main["director"] = [_IR_DIRECTOR, 0]
     seed = _noise_seed(p)
     main["seed"] = int(p.get("brief_seed", seed)) % (BRIEF_SEED_MAX + 1)
     if p.get("ref_image_size"):
@@ -456,10 +472,33 @@ def _silent(p: dict) -> bool:
     return _choice(p.get("music") or "auto", ("auto", "none"), "music") == "none"
 
 
-def _shots(p: dict) -> str:
+def styles() -> list[dict]:
+    """Director profiles for the prompt enhancer: [{id, label, description, notes}]."""
+    return json.loads(STYLES_FILE.read_text(encoding="utf-8"))
+
+
+def _style(p: dict) -> dict | None:
+    sid = p.get("style") or DEFAULT_STYLE
+    if sid == "none":
+        return None
+    for s in styles():
+        if s["id"] == sid:
+            return s
+    raise ValueError(f"unknown style {sid!r}")
+
+
+def _shots(p: dict, frames: int | None = None) -> str:
+    """'writer' lets OpenH3-IR choose the edit; 'auto' pins a multi-shot count from the length."""
     shots = p.get("shots", "auto")
-    if shots in (None, "", "auto"):
+    if shots == "writer":
         return "auto"
+    if shots in (None, "", "auto"):
+        if frames is None:
+            return "auto"
+        if p.get("end_frame"):
+            return "1"
+        seconds = frames / FPS
+        return str(next(n for limit, n in AUTO_SHOTS if seconds <= limit))
     try:
         n = int(shots)
     except (TypeError, ValueError):

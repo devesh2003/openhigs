@@ -48,7 +48,7 @@ export function VersionToggle({
   )
 }
 
-function useClickOutside(open: boolean, onClose: () => void) {
+export function useClickOutside(open: boolean, onClose: () => void) {
   const ref = useRef<HTMLDivElement>(null)
   useEffect(() => {
     if (!open) return
