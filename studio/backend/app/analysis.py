@@ -15,7 +15,7 @@ from typing import Any
 
 import httpx
 
-from . import config, media
+from . import config, media, settings
 
 log = logging.getLogger("studio.analysis")
 
@@ -148,11 +148,13 @@ class VideoAnalyst:
         finally:
             proxy.unlink(missing_ok=True)
 
+        thinking = settings.thinking("analysis")
         body = {
             "model": config.LLM_MODEL,
             "temperature": 0.2,
-            "max_tokens": 1400,
-            "chat_template_kwargs": {"enable_thinking": False},
+            # reasoning tokens count against max_tokens; the answer itself stays ~1400
+            "max_tokens": 8000 if thinking else 1400,
+            "chat_template_kwargs": {"enable_thinking": thinking},
             "messages": [
                 {"role": "system", "content": SYSTEM},
                 {"role": "user", "content": [
@@ -162,7 +164,7 @@ class VideoAnalyst:
             ],
         }
         headers = {"Authorization": f"Bearer {config.LLM_API_KEY}"} if config.LLM_API_KEY else {}
-        async with httpx.AsyncClient(timeout=240.0) as client:
+        async with httpx.AsyncClient(timeout=600.0 if thinking else 240.0) as client:
             r = await client.post(f"{config.LLM_BASE_URL}/chat/completions", json=body, headers=headers)
         if r.status_code != 200:
             raise RuntimeError(f"LLM returned HTTP {r.status_code}: {r.text[:300]}")

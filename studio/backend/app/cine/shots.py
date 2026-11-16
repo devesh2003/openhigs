@@ -14,6 +14,7 @@ import re
 import time
 from typing import Any
 
+from .. import settings
 from . import look as looklib
 from .llm import chat_json
 from .models import FPS, LOOK_FIELDS, locked_lines, mentions
@@ -198,10 +199,10 @@ def heuristic_plan(scene: dict[str, Any], look: dict[str, Any], subjects: list[d
     duration = float(scene["durationS"])
     resolved = {f: HEURISTIC_LOOK[f] for f in auto_fields}
     tempo = looklib.tempo({**look, **resolved}) or looklib.option("tempo", "dynamic")
-    if tempo["id"] == "single":
-        n = 1
-    elif continuous:
+    if continuous:
         n = max(1, round(duration / CONTINUOUS_HOLD))
+    elif tempo["id"] == "single":
+        n = 1
     else:
         hold = sum(tempo["typical"]) / 2
         n = max(1, round(duration / hold))
@@ -262,7 +263,7 @@ def normalize(raw: dict[str, Any], scene: dict[str, Any], look: dict[str, Any],
         min_hold = duration
 
     items = [s for s in (raw.get("shots") or []) if isinstance(s, dict)]
-    if tempo and tempo["id"] == "single":
+    if tempo and tempo["id"] == "single" and not continuous:
         items = items[:1]
     items.sort(key=lambda s: float(s.get("startS") or 0))
     shots: list[dict[str, Any]] = []
@@ -367,7 +368,8 @@ async def plan_scene(scene: dict[str, Any], look: dict[str, Any], subjects: list
     if method == "llm":
         system = f"{SYSTEM}\n\n{CONTINUOUS_RULES}" if continuous else SYSTEM
         raw = await chat_json(system, _user_prompt(scene, look, relevant, audio, auto_fields, context, continuous),
-                              _schema([s["handle"] for s in relevant], auto_fields), name="shot_plan")
+                              _schema([s["handle"] for s in relevant], auto_fields), name="shot_plan",
+                              thinking=settings.thinking("planner"))
     else:
         raw = heuristic_plan(scene, look, relevant, audio, auto_fields, continuous)
     out = normalize(raw, scene, look, relevant, auto_fields, continuous)

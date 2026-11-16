@@ -1,9 +1,95 @@
-import { useState } from 'react'
-import { Clapperboard, LibraryBig, Sparkles } from 'lucide-react'
+import { useCallback, useEffect, useState } from 'react'
+import { Brain, ChevronDown, Clapperboard, LibraryBig, Sparkles } from 'lucide-react'
+import { isMock, settingsApi, type Settings, type ThinkingUse } from '../api'
 import type { HealthState } from '../hooks/useBackend'
 import { cn } from '../lib/utils'
 import { useClickOutside } from './JobControls'
-import { Tooltip } from './ui'
+import { Switch, Tooltip } from './ui'
+
+const THINKING_ROWS: Array<{ use: ThinkingUse; label: string; hint: string }> = [
+  { use: 'generate', label: 'Generate briefs', hint: 'The brief writer reasons before writing. Better briefs, slower start.' },
+  { use: 'planner', label: 'Studio shot plans', hint: 'Plans a scene with reasoning. Can take a few minutes per plan.' },
+  { use: 'analysis', label: 'Reference videos', hint: 'Watches new reference clips with reasoning. Applies to new uploads.' },
+]
+
+function useThinking() {
+  const [settings, setSettings] = useState<Settings | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  useEffect(() => {
+    if (isMock) return
+    settingsApi.get().then(setSettings, () => setError('Settings unavailable'))
+  }, [])
+  const set = useCallback(async (use: ThinkingUse, on: boolean) => {
+    setSettings((s) => (s ? { llm: { thinking: { ...s.llm.thinking, [use]: on } } } : s))
+    try {
+      setSettings(await settingsApi.setThinking(use, on))
+      setError(null)
+    } catch {
+      setError('Could not save; try again')
+      settingsApi.get().then(setSettings, () => undefined)
+    }
+  }, [])
+  return { thinking: settings?.llm.thinking ?? null, set, error }
+}
+
+/** Qwen "thinking" per feature, shown under the LLM status. */
+function ThinkingControls({ state }: { state: ReturnType<typeof useThinking> }) {
+  if (!state.thinking) return <div className="px-2.5 py-2 text-[11.5px] text-white/40">{state.error ?? (isMock ? 'Not available in mock mode' : 'Loading…')}</div>
+  return (
+    <div className="px-1 pb-1">
+      <div className="flex items-center gap-1.5 px-1.5 pt-1.5 pb-1 text-[10.5px] font-medium tracking-wide text-white/35 uppercase">
+        <Brain className="size-3" /> LLM thinking
+      </div>
+      {THINKING_ROWS.map((r) => (
+        <div key={r.use} className="flex items-start gap-3 rounded-lg px-1.5 py-1.5">
+          <div className="min-w-0 flex-1">
+            <div className="text-[12.5px] font-medium text-white/85">{r.label}</div>
+            <div className="mt-0.5 text-[11px] leading-snug text-white/40">{r.hint}</div>
+          </div>
+          <span className="pt-0.5">
+            <Switch label={`Thinking for ${r.label}`} checked={state.thinking![r.use]} onChange={(v) => void state.set(r.use, v)} />
+          </span>
+        </div>
+      ))}
+      {state.error && <div className="px-1.5 pb-1 text-[11px] text-amber-200/80">{state.error}</div>}
+    </div>
+  )
+}
+
+/** Desktop LLM pill: opens the thinking switches. */
+function LlmPill({ info, thinking }: { info: PillInfo; thinking: ReturnType<typeof useThinking> }) {
+  const [open, setOpen] = useState(false)
+  const ref = useClickOutside(open, () => setOpen(false))
+  const on = thinking.thinking ? Object.values(thinking.thinking).filter(Boolean).length : 0
+  return (
+    <div ref={ref} className="relative">
+      <button
+        type="button"
+        aria-haspopup="true"
+        aria-expanded={open}
+        title={`${info.tip}. Click for thinking settings.`}
+        onClick={() => setOpen((o) => !o)}
+        className={cn('inline-flex h-7 items-center gap-1.5 rounded-full border px-2.5 text-[11.5px] font-medium transition-colors hover:border-white/20', toneCls(info.tone))}
+      >
+        <Dot tone={info.tone} />
+        {info.label}
+        {thinking.thinking && (
+          <span className="inline-flex items-center gap-0.5 text-white/45">
+            <Brain className="size-3" />
+            {on}/{THINKING_ROWS.length}
+          </span>
+        )}
+        <ChevronDown className={cn('size-3 text-white/40 transition-transform', open && 'rotate-180')} />
+      </button>
+      {open && (
+        <div className="toast-in absolute top-full right-0 z-50 mt-2 w-[19rem] overflow-hidden rounded-xl border border-white/10 bg-[#18181b]/98 p-1 shadow-2xl shadow-black/70 backdrop-blur">
+          <div className="px-2.5 pt-1.5 pb-1 text-[11.5px] leading-snug text-white/50">{info.tip}</div>
+          <ThinkingControls state={thinking} />
+        </div>
+      )}
+    </div>
+  )
+}
 
 type Tone = 'ok' | 'warn' | 'bad' | 'idle'
 type PillInfo = { label: string; tone: Tone; tip: string }
@@ -50,7 +136,7 @@ function Pill({ label, tone, tip }: PillInfo) {
 }
 
 /** Small screens: one status dot (worst tone) that opens a popover with every check. */
-function StatusPopover({ pills, mock }: { pills: PillInfo[]; mock: boolean }) {
+function StatusPopover({ pills, mock, thinking }: { pills: PillInfo[]; mock: boolean; thinking: ReturnType<typeof useThinking> }) {
   const [open, setOpen] = useState(false)
   const ref = useClickOutside(open, () => setOpen(false))
   const worst = pills.reduce<Tone>((w, p) => (TONE_RANK[p.tone] > TONE_RANK[w] ? p.tone : w), 'ok')
@@ -86,6 +172,11 @@ function StatusPopover({ pills, mock }: { pills: PillInfo[]; mock: boolean }) {
               </div>
             </div>
           ))}
+          {pills.some((p) => p.label === 'LLM') && (
+            <div className="border-t border-white/[0.06]">
+              <ThinkingControls state={thinking} />
+            </div>
+          )}
           {mock && <div className="border-t border-white/[0.06] px-2.5 py-2 text-[11.5px] text-sky-200/80">Mock mode — renders are simulated</div>}
         </div>
       )}
@@ -141,6 +232,7 @@ export function TopBar({
   onViewChange: (v: AppView) => void
   onOpenAssets: () => void
 }) {
+  const thinking = useThinking()
   let pills: PillInfo[]
   if (health.status === 'loading') {
     pills = [{ label: 'Connecting…', tone: 'idle', tip: 'Checking backend health' }]
@@ -189,12 +281,10 @@ export function TopBar({
         </button>
       </nav>
       <div className="ml-2 lg:hidden">
-        <StatusPopover pills={allPills} mock={mock} />
+        <StatusPopover pills={allPills} mock={mock} thinking={thinking} />
       </div>
       <div className="ml-3 flex min-w-0 flex-wrap items-center justify-end gap-1.5 max-lg:hidden">
-        {allPills.map((p) => (
-          <Pill key={p.label} {...p} />
-        ))}
+        {allPills.map((p) => (p.label === 'LLM' ? <LlmPill key={p.label} info={p} thinking={thinking} /> : <Pill key={p.label} {...p} />))}
       </div>
     </header>
   )

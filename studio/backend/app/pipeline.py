@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Any, Awaitable, Callable
 
 import httpx
 
-from . import analysis, config, media
+from . import analysis, config, media, settings
 from .comfy import ComfyError, ComfyInterrupted, extract_text, find_video_outputs
 from .jobs import Job, JobError
 
@@ -201,6 +201,7 @@ async def run_draft(mgr: "JobManager", job: Job) -> None:
         "images": lists["image"], "videos": lists["video"], "audios": lists["audio"],
         "start_frame": start_frame, "end_frame": end_frame,
         "output_prefix": f"h3studio/{job.id}",
+        "effort": "max" if settings.thinking("generate") else "standard",
     }
     if spec["enhance"] and not await _llm_reachable():
         log.warning("job %s: LLM endpoint unreachable, rendering with the raw prompt", job.id)

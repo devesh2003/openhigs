@@ -19,7 +19,7 @@ from fastapi.staticfiles import StaticFiles
 from PIL import Image
 from pydantic import BaseModel, Field
 
-from . import config, media
+from . import config, media, settings
 from .comfy import ComfyClient
 from .db import Database
 from . import analysis
@@ -168,6 +168,19 @@ async def get_config():
         "llm_ready": h["llm"], "comfy_ready": h["comfy"], "gpu_ready": h["gpu"],
         "mock": config.MOCK,
     }
+
+
+@app.get("/api/settings")
+async def get_settings():
+    return settings.get()
+
+
+@app.patch("/api/settings")
+async def patch_settings(body: dict[str, Any]):
+    try:
+        return settings.update(body)
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
 
 
 @app.get("/api/health")

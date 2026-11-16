@@ -423,6 +423,18 @@ const realClient: Client = {
   subscribe: subscribeWs,
 }
 
+/* ---------------------------------------------------------------- runtime settings */
+export type ThinkingUse = 'generate' | 'planner' | 'analysis'
+export interface Settings {
+  llm: { thinking: Record<ThinkingUse, boolean> }
+}
+
+export const settingsApi = {
+  get: () => request<Settings>('/api/settings'),
+  setThinking: (use: ThinkingUse, on: boolean) =>
+    request<Settings>('/api/settings', { method: 'PATCH', body: JSON.stringify({ llm: { thinking: { [use]: on } } }) }),
+}
+
 let clientPromise: Promise<Client> | null = null
 function getClient(): Promise<Client> {
   if (!clientPromise) {

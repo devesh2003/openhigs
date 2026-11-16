@@ -278,6 +278,8 @@ def _build_draft_ir(p: dict) -> tuple[dict, dict]:
     main = g[_IR_MAIN]["inputs"]
     main["intent"] = _ir_intent(_require_str(p, "prompt"), label_of)
     main["seconds"] = frames / FPS
+    # "max" has the writer reason before it writes (Qwen thinking on); "standard" answers directly.
+    main["effort"] = _choice(p.get("effort", "max"), ("fast", "standard", "max"), "effort")
     main["aspect"] = aspect
     main["megapixels"] = _ir_megapixels(aspect, width, height)
     main["creativity"] = _creativity(p)

@@ -191,6 +191,15 @@ class PlannerTest(unittest.TestCase):
         self.assertNotEqual(shots.plan_hash(scene, lk, SUBJECTS, models.DEFAULT_AUDIO, "llm"),
                             shots.plan_hash(scene, lk, SUBJECTS, models.DEFAULT_AUDIO, "llm", True))
 
+    def test_continuous_keeps_beats_under_single_tempo(self):
+        raw = {"summary": "s", "soundscape": "", "music": "", "look": {"tempo": "single"},
+               "shots": [{"startS": t, "framing": "wide", "movement": "static", "subjects": ["maya"],
+                          "action": f"Beat {t}.", "performance": [], "dialogue": [], "sound": ""} for t in (0, 6, 12)]}
+        scene = {"title": "t", "durationS": 18.0, "prompt": "@maya walks."}
+        out = shots.normalize(raw, scene, models.DEFAULT_LOOK, SUBJECTS, ["tempo"], continuous=True)
+        self.assertEqual(len(out["shots"]), 3)
+        self.assertEqual(len(shots.normalize(raw, scene, models.DEFAULT_LOOK, SUBJECTS, ["tempo"])["shots"]), 1)
+
     def test_continuity_validated(self):
         with self.assertRaises(models.ConfigError):
             models.resolve_config({"config": {"clip": {"continuity": "oner"}}})
