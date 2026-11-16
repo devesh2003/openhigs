@@ -127,6 +127,12 @@ class ConfidentialTest(unittest.TestCase):
         self.assertEqual(len(h.sent), 1)
         self.assert_nothing_leaked(h)
         self.assertIn("[[P1]]: a slow private moment", rec["sent"][0]["user"])
+        # the local rewrite sees the whole original request, every detail, and all shots, to enrich them
+        p = h.inject_payloads[0]
+        self.assertEqual(p["scene"], SCENE["prompt"])
+        self.assertEqual(p["subjects"][0]["details"], "blonde hair, nude")
+        self.assertEqual([(d["token"], d["inShots"]) for d in p["details"]], [("[[P1]]", True), ("[[P2]]", False)])
+        self.assertEqual(len(p["shots"]), 2)
 
     def test_dropped_token_is_placed_locally(self):
         h = Harness(hosted_answers=[cloud_plan(with_token=False)])

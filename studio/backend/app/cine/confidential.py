@@ -57,9 +57,13 @@ STAND_IN = {
 
 CLOUD_RULES = """Placeholders: tokens like [[P1]] stand for private details that someone else fills in later. Copy each token that appears in the scene description verbatim, exactly once, as its own sentence in the `action` of the shot where it happens; a locked line that is a token goes into `dialogue` verbatim. Tokens inside a subject's details are part of that subject's look: leave them out of the shots. Plan each shot around the token's listed stand-in (blocking, duration, framing), but never guess, describe, rename or expand what a token stands for."""
 
-INJECT_SYSTEM = """You finish a shot list for a film scene. A planner wrote it with placeholder tokens [[Pn]] where private details belong; the details are listed with their tokens.
-
-For every shot, rewrite `action` (and `sound` if it holds a token) so each token is replaced by its private detail. A detail is a fragment cut from the user's own prompt: rephrase it into complete, grammatical present-tense sentences in the same concrete, cinematic style as the words around it, keeping every concrete element of the detail, so the shot reads as one natural passage with correct capitalisation and no repeated or broken sentences. Keep the rest of the shot's wording, adjusting only the words right next to a token so the joins read naturally. A token from a subject's details that appears in a shot becomes a short natural mention of that look. Refer to subjects only as @handle. Rewrite `summary` the same way. A detail listed under `unplaced` was left out by the planner: add it to the shot where it fits best (its stand-in says where and when). Return every shot by its idx, and no tokens anywhere."""
+INJECT_SYSTEM = """You finish a shot list for a film scene. A planner who could not see the private parts of the user's request wrote it with placeholder tokens [[Pn]]. You are given the user's original scene description and subject details, the private details with their tokens, and the planner's shots. Make the shot list serve the user's original request in full:
+- Replace every token with its private detail, rephrased into complete, grammatical present-tense sentences in the same concrete, cinematic style as the words around it, keeping every concrete element of the detail.
+- Then enrich every shot with what the planner could not know, wherever the original request implies it: carry the private details through the scene so it stays continuous and consistent (wardrobe and body state before and after a detail happens, where hands and gaze are, what the light and lens dwell on, performance and breathing, synchronized sound). Shots before a detail set it up; shots after it reflect what changed. Subject details the planner saw only as tokens become natural mentions of that look where the camera would show it.
+- Keep the planner's structure: each shot's beat, blocking, setting, camera intent and timing stay as written. Add and adjust description; never move an event to another shot and never add events the user did not ask for.
+- Write each `action` as 2-5 sentences (about 40-100 words), refer to subjects only as @handle, and phrase everything positively. Write `sound` as one short clause of synchronized sound (or keep it empty), and rewrite `summary` so it states what the scene really shows.
+- A detail listed under `unplaced` was left out by the planner: add it to the shot where it fits best (its stand-in says where and when).
+- Return every shot by its idx, with no tokens anywhere."""
 
 INJECT_SCHEMA = {
     "type": "object", "additionalProperties": False, "required": ["summary", "shots"],
@@ -221,8 +225,11 @@ def substitute(plan: dict[str, Any], vault: dict[str, dict[str, Any]]) -> dict[s
     return {**plan, "summary": sub(plan.get("summary")), "shots": shots}
 
 
-async def inject(raw: dict[str, Any], red: dict[str, Any], scene: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
-    """Write the withheld details back into the hosted plan locally; returns (plan, warnings)."""
+async def inject(raw: dict[str, Any], red: dict[str, Any], scene: dict[str, Any],
+                 subjects: list[dict[str, Any]] | None = None) -> tuple[dict[str, Any], list[str]]:
+    """Write the withheld details back into the hosted plan locally and enrich every shot with them
+    against the original request; returns (plan, warnings). Only text fields change (see merge)."""
+    subjects = subjects or []
     vault = {v["token"]: v for v in red["vault"]}
     warnings: list[str] = []
     plan = {**raw, "shots": [dict(s, dialogue=[dict(d) for d in s.get("dialogue") or []]) for s in raw.get("shots") or []]}
@@ -237,12 +244,14 @@ async def inject(raw: dict[str, Any], red: dict[str, Any], scene: dict[str, Any]
     if unplaced:
         warnings.append(f"Confidential: the planner left out {len(unplaced)} private detail(s); "
                         "the local model added them where they fit.")
-    if not used and not unplaced:
-        return plan, warnings
+    if not red["vault"]:
+        return plan, warnings  # nothing was withheld, so the cloud already saw the whole request
     payload = {
         "scene": scene.get("prompt") or "",
-        "details": [{"token": v["token"], "detail": v["original"], "standIn": v["standIn"]}
-                    for v in red["vault"] if v["token"] in used],
+        "subjects": [{"handle": s["handle"], "descriptor": s.get("descriptor") or "", "details": s.get("details") or ""}
+                     for s in subjects],
+        "details": [{"token": v["token"], "detail": v["original"], "standIn": v["standIn"],
+                     "inShots": v["token"] in used} for v in red["vault"]],
         "unplaced": [{"detail": v["original"], "standIn": v["standIn"]} for v in unplaced],
         "summary": plan.get("summary") or "",
         "shots": [{"idx": i, "startS": s.get("startS"), "framing": s.get("framing"), "action": s.get("action") or "",
@@ -306,7 +315,7 @@ async def plan(scene: dict[str, Any], look: dict[str, Any], subjects: list[dict[
             mi += 1
             continue
         attempts.append({"level": level, "model": model["label"], "outcome": "ok", "detail": ""})
-        plan_raw, warnings = await inject(raw, red, scene)
+        plan_raw, warnings = await inject(raw, red, scene, subjects)
         record.update(outcome="cloud", model=model["label"], level=level, tokens=len(red["vault"]),
                       vault=red["vault"], warnings=warnings)
         if level > 1 or mi > 0:
