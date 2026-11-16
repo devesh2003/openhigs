@@ -1,0 +1,17 @@
+[Unit]
+Description=OpenHigs - vLLM Context-IR LLM (Qwen3.8-27B abliterated AWQ, 64k ctx)
+After=network-online.target nvidia-persistenced.service
+Wants=network-online.target
+
+[Service]
+User=@H3_USER@
+WorkingDirectory=@H3_ROOT@/llm
+ExecStart=@H3_ROOT@/deploy/vllm-start.sh
+Restart=on-failure
+RestartSec=15
+TimeoutStartSec=900
+StandardOutput=append:@H3_ROOT@/logs/vllm.log
+StandardError=append:@H3_ROOT@/logs/vllm.log
+
+[Install]
+WantedBy=multi-user.target

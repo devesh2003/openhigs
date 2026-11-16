@@ -1,0 +1,16 @@
+[Unit]
+Description=OpenHigs - Studio API (FastAPI orchestrator, localhost only)
+After=network-online.target openhigs-comfyui.service
+
+[Service]
+User=@H3_USER@
+WorkingDirectory=@H3_ROOT@/studio/backend
+EnvironmentFile=@H3_ROOT@/.env
+ExecStart=@H3_ROOT@/studio/backend/venv/bin/uvicorn app.main:app --host 127.0.0.1 --port ${STUDIO_PORT}
+Restart=always
+RestartSec=5
+StandardOutput=append:@H3_ROOT@/logs/studio.log
+StandardError=append:@H3_ROOT@/logs/studio.log
+
+[Install]
+WantedBy=multi-user.target

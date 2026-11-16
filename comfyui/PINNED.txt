@@ -1,0 +1,9 @@
+# Custom node packs for MiniMax H3 (pinned 2026-11-16T03:30Z). Format: <dir> <repo> <commit> <commit date>
+ComfyUI-OpenH3-IR https://github.com/ruashots/ComfyUI-OpenH3-IR 8660988b033d427f346e72fdbcf2d45ede48edbe 2026-08-23T12:26:36-06:00
+ComfyUI-OpenH3Regenerate2KIC https://github.com/slmonker/ComfyUI-OpenH3Regenerate2KIC a85bd9664a752637c5ec88bf4b1930b4688fc251 2026-11-09T20:52:26+08:00
+ComfyUI-VideoHelperSuite https://github.com/Kosinkadink/ComfyUI-VideoHelperSuite 4d907bee61e92c2e65af3bd6383a4e4d356126d1 2026-09-01T23:48:06-07:00
+ComfyUI-Open-H3-Regenerate https://github.com/rdh9616/ComfyUI-Open-H3-Regenerate 46ff77854417ed6d6f99d10ee4430faa7e9e72bf 2026-11-07T17:41:12-05:00
+h3studio_nodes (local pack, not a git repo)
+# ComfyUI core: e9afbccc2669677076feb08e52658f129cd8c12b 2026-11-15T15:01:14-05:00
+# pip (ComfyUI venv): open-h3-ir==0.4.1 (ComfyUI-OpenH3-IR), opencv-python==5.0.0.93 + imageio-ffmpeg==0.8.1 (VHS); av/safetensors already present
+# Not installed: ComfyUI-LynnReal (the IC graph decodes with ComfyUI-Open-H3-Regenerate's OpenH3RegenFastVAEDecode instead)

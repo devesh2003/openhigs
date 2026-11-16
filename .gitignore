@@ -1,0 +1,23 @@
+# Secrets and local config
+.env
+
+# Runtime artifacts created by setup.sh
+/ComfyUI/
+/weights/
+/logs/
+/tools-venv/
+/llm/src/
+/llm/vllm-venv/
+/llm/quant-venv/
+/llm/community-awq/
+/llm/Huihui-Qwen3.8-27B-abliterated-AWQ
+/studio/backend/venv/
+/studio/data/
+
+# Build output and caches
+node_modules/
+dist/
+*.tsbuildinfo
+__pycache__/
+*.pyc
+.DS_Store

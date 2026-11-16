@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# vLLM OpenAI-compatible server for the Context-IR LLM (Qwen3.8-27B abliterated, AWQ W4A16, 64k context).
+set -euo pipefail
+H3_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+set -a; source "$H3_ROOT/.env"; set +a
+
+MODEL_DIR="${LLM_MODEL_DIR:-$H3_ROOT/llm/Huihui-Qwen3.8-27B-abliterated-AWQ}"
+GPU_UTIL="${LLM_GPU_UTIL:-0.34}"
+KV_DTYPE="${LLM_KV_DTYPE:-auto}"
+PORT="${LLM_PORT:-8000}"
+HOST="${LLM_HOST:-0.0.0.0}"
+
+# Exposes /sleep and /wake_up, used to free VRAM during 2K upscales.
+export VLLM_SERVER_DEV_MODE=1
+export PATH="$H3_ROOT/llm/vllm-venv/bin:$PATH"
+# FlashInfer's sampler JIT-compiles CUDA code on first use; the native sampler needs no toolchain.
+export VLLM_USE_FLASHINFER_SAMPLER=0
+
+exec "$H3_ROOT/llm/vllm-venv/bin/vllm" serve "$MODEL_DIR" \
+  --host "$HOST" --port "$PORT" \
+  --api-key "$LLM_API_KEY" \
+  --served-model-name "$LLM_MODEL" \
+  --max-model-len 65536 \
+  --gpu-memory-utilization "$GPU_UTIL" \
+  --kv-cache-dtype "$KV_DTYPE" \
+  --enable-chunked-prefill --max-num-batched-tokens 8192 \
+  --max-num-seqs 16 \
+  --enable-sleep-mode \
+  --limit-mm-per-prompt '{"image":12,"video":0}' \
+  --reasoning-parser qwen3 \
+  --enable-prefix-caching

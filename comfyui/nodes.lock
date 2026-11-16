@@ -1,0 +1,6 @@
+# ComfyUI core and custom node packs, pinned to tested commits. Format: <dir> <git url> <commit>
+ComfyUI                       https://github.com/comfyanonymous/ComfyUI                 e9afbccc2669677076feb08e52658f129cd8c12b
+ComfyUI-OpenH3-IR             https://github.com/ruashots/ComfyUI-OpenH3-IR             8660988b033d427f346e72fdbcf2d45ede48edbe
+ComfyUI-OpenH3Regenerate2KIC  https://github.com/slmonker/ComfyUI-OpenH3Regenerate2KIC  a85bd9664a752637c5ec88bf4b1930b4688fc251
+ComfyUI-VideoHelperSuite      https://github.com/Kosinkadink/ComfyUI-VideoHelperSuite   4d907bee61e92c2e65af3bd6383a4e4d356126d1
+ComfyUI-Open-H3-Regenerate    https://github.com/rdh9616/ComfyUI-Open-H3-Regenerate     46ff77854417ed6d6f99d10ee4430faa7e9e72bf

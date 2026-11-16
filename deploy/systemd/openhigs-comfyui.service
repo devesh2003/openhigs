@@ -1,0 +1,17 @@
+[Unit]
+Description=OpenHigs - ComfyUI with MiniMax H3 (localhost only)
+After=network-online.target openhigs-vllm.service
+Wants=openhigs-vllm.service
+
+[Service]
+User=@H3_USER@
+WorkingDirectory=@H3_ROOT@/ComfyUI
+ExecStart=@H3_ROOT@/deploy/comfyui-start.sh
+Restart=on-failure
+RestartSec=10
+TimeoutStartSec=600
+StandardOutput=append:@H3_ROOT@/logs/comfyui.log
+StandardError=append:@H3_ROOT@/logs/comfyui.log
+
+[Install]
+WantedBy=multi-user.target

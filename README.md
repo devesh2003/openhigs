@@ -1,0 +1,177 @@
+# OpenHigs
+
+A self-hosted, Higgsfield-style AI video studio on a single NVIDIA GPU. Write a prompt, attach product
+images, clips or audio, pick duration, aspect ratio and quality, and get a 768p video with native audio
+from **MiniMax H3**. Like the clip? Upscale it to 1080p or 2K.
+
+- **UI**: minimal dark studio, no login. Prompt with `@name` reference tags and `@speaks("...")` dialogue
+  locks, references tray (9 images, 3 videos, 3 audio), start/end keyframes, duration 5-15 s, aspect
+  ratios 21:9 to 9:16 (or auto from your reference), Fast/Standard/High quality, takes, seed, music and
+  creativity controls, live progress, gallery, upscale menu.
+- **Context-IR (prompt enhancer)**: [OpenH3-IR](https://github.com/ruashots/ComfyUI-OpenH3-IR) compiles
+  your request into the structured brief H3 expects, using **Qwen3.8-27B abliterated**
+  ([huihui-ai](https://huggingface.co/huihui-ai/Huihui-Qwen3.8-27B-abliterated)), quantized here to AWQ
+  4-bit (55.6 GB to 19 GB) and served by vLLM with a 64k context. The endpoint is OpenAI-compatible and
+  usable on its own.
+- **Base model**: MiniMax H3 Ref2VA / FL2VA (pruned FP8) in ComfyUI.
+- **Upscaler**: NVIDIA's [Open-H3-Regenerate-2K-IC](https://huggingface.co/Efficient-Large-Model/Open-H3-Regenerate-2K-IC),
+  which keeps the draft in context so faces, lip sync and label text survive. Clips longer than 5.2 s are
+  upscaled in 124-frame windows and joined.
+
+```
+Browser :80 ──> nginx ──> static UI
+                     └──> Studio API (FastAPI :8001) ──> ComfyUI :8188 (localhost)
+                                                            ├─ OpenH3-IR ──> vLLM :8000 (public, API key)
+                                                            ├─ MiniMax H3 768p draft
+                                                            └─ Regenerate-2K-IC upscale (1080p / 2K)
+```
+
+## Requirements
+
+| | |
+|---|---|
+| GPU | 1x NVIDIA H100 80 GB (or another >= 80 GB card; tested on H100 SXM) |
+| Driver | NVIDIA >= 580 (CUDA 13 runtime), `nvidia-smi` working |
+| OS | Ubuntu 22.04 or 24.04, a user with sudo |
+| Disk | ~250 GB free (weights ~170 GB, environments ~40 GB) |
+| RAM | 128 GB+ recommended (quantization and model offload) |
+| Network | Inbound TCP 80 (UI) and 8000 (LLM API) if you want them public |
+
+## Setup from scratch
+
+```bash
+git clone https://github.com/devesh2003/openhigs.git
+cd openhigs
+./setup.sh
+```
+
+That's it. The script is idempotent: re-run it any time, or after a failure, and it picks up where it
+stopped. On a fresh H100 box it takes roughly 1.5-2 hours, most of it the ~150 GB download and the
+~50 minute LLM quantization. To skip the quantization and use a pinned community AWQ build instead:
+
+```bash
+LLM_QUANTIZE=0 ./setup.sh
+```
+
+When it finishes it prints:
+
+```
+Studio UI:     http://<public-ip>/
+LLM endpoint:  http://<public-ip>:8000/v1  (model qwen3.8-27b-abliterated, key in .env)
+```
+
+### What `setup.sh` does
+
+| Step | |
+|---|---|
+| `system` | apt packages (ffmpeg, nginx, build tools), Node.js 22, [uv](https://github.com/astral-sh/uv) |
+| `gpu` | Checks the GPU. Single GPUs sliced out of HGX/NVSwitch hosts sometimes sit at *Fabric State: In Progress*, which makes every CUDA call fail with error 802; the script detects this and reloads the driver with NVLink disabled (`/etc/modprobe.d/nvidia-nvlink-disable.conf`), which a single GPU does not need |
+| `env` | Creates `.env` from `.env.example` and generates the LLM API key |
+| `models` | Downloads every weight at the revision pinned in [`models.lock`](models.lock), in parallel |
+| `comfyui` | ComfyUI and the custom node packs at the commits in [`comfyui/nodes.lock`](comfyui/nodes.lock), PyTorch 2.14 (CUDA 13), model links |
+| `llm` | vLLM 0.33 and llm-compressor 0.15 environments |
+| `llm-quantize` | AWQ W4A16 quantization of Qwen3.8-27B abliterated ([`llm/quantize_awq.py`](llm/quantize_awq.py)); falls back to the community AWQ build if it fails |
+| `studio` | Backend environment, frontend build, workflow unit tests |
+| `services` | Installs and starts `openhigs-vllm`, `openhigs-comfyui`, `openhigs-studio` (systemd) and the nginx site |
+| `check` | [`scripts/healthcheck.sh`](scripts/healthcheck.sh) |
+
+Run or skip individual steps:
+
+```bash
+./setup.sh --only models,comfyui
+./setup.sh --skip llm-quantize
+```
+
+Everything is installed inside the repo folder (`ComfyUI/`, `weights/`, `llm/`, `logs/`, `studio/data/`,
+all gitignored), so you can clone it anywhere. Put the clone on a large disk.
+
+## Using it
+
+Open `http://<server>/`, write a prompt, drop references into the tray and press **Generate**.
+
+- Name references and mention them in the prompt: `@bottle rotates on black velvet`.
+- Lock exact dialogue with `@speaks("First one's on the house.")`.
+- **Enhance prompt** (on by default) runs the Context-IR compiler. If the LLM is down, jobs fall back to
+  your raw prompt instead of failing.
+- **Upscale** on a finished card renders a 1080p or 2K version beside the 768p draft.
+
+Typical times on an H100: a 5 s draft takes about 2-3 min on Fast and 5 min on Standard; a 5 s 2K
+upscale takes several minutes. Jobs run one at a time in a queue.
+
+### The LLM endpoint
+
+```bash
+KEY=$(grep ^LLM_API_KEY= .env | cut -d= -f2)
+curl http://<server>:8000/v1/chat/completions \
+  -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
+  -d '{"model":"qwen3.8-27b-abliterated","messages":[{"role":"user","content":"Write a 10 s product reel brief"}],
+       "chat_template_kwargs":{"enable_thinking":false}}'
+```
+
+It accepts images (`image_url` content parts), up to 64k tokens of context, and fits ~1.6 full-length
+64k requests in its KV cache. Run the acceptance tests with `scripts/healthcheck.sh --llm-tests`.
+
+## Operations
+
+```bash
+scripts/healthcheck.sh                     # services, endpoints, GPU
+sudo systemctl restart openhigs-studio     # or openhigs-comfyui / openhigs-vllm
+tail -f logs/studio.log logs/comfyui.log logs/vllm.log
+```
+
+### VRAM budget (80 GB)
+
+| | |
+|---|---|
+| vLLM (`LLM_GPU_UTIL=0.34`) | ~28 GB: 18 GB weights + 7 GB KV cache (104k tokens) + overhead |
+| ComfyUI | the rest: H3 FP8 DiT (21 GB), INT8 text encoder (27 GB, offloaded after encoding), activations |
+| 2K upscale | vLLM is put to sleep for the duration (`SLEEP_LLM_DURING_UPSCALE=1`) to free ~28 GB, then woken (~3 s) |
+
+If you need more room for ComfyUI, set `LLM_KV_DTYPE=fp8` and `LLM_GPU_UTIL=0.30` in `.env` and restart
+`openhigs-vllm`.
+
+### Configuration (`.env`)
+
+| Key | Default | |
+|---|---|---|
+| `LLM_API_KEY` | generated | Bearer key for the LLM endpoint |
+| `LLM_HOST` / `LLM_PORT` | `0.0.0.0` / `8000` | Set `LLM_HOST=127.0.0.1` to keep the LLM private |
+| `LLM_GPU_UTIL`, `LLM_KV_DTYPE` | `0.34`, `auto` | vLLM memory |
+| `HTTP_PORT` | `80` | nginx port for the UI |
+| `STUDIO_PORT` | `8001` | Studio API (localhost) |
+| `SLEEP_LLM_DURING_UPSCALE` | `1` | Free vLLM's VRAM during upscales |
+| `HF_TOKEN` | empty | Optional, faster downloads |
+
+Re-run `./setup.sh --only services` after changing ports.
+
+## Repository layout
+
+```
+setup.sh                  one-shot installer
+models.lock               pinned Hugging Face weights
+comfyui/nodes.lock        pinned ComfyUI + custom node commits
+comfyui/custom_nodes/     h3studio_nodes (exposes the compiled brief to the API)
+llm/                      AWQ quantization script, calibration text, endpoint tests
+studio/backend/           FastAPI orchestrator, job queue, ComfyUI client, workflow builder + templates
+studio/frontend/          React + Vite + Tailwind UI
+deploy/                   service launchers, systemd units, nginx site (templated by setup.sh)
+scripts/healthcheck.sh    health checks
+docs/API.md               studio API contract
+```
+
+## Security notes
+
+The UI has no authentication by design; anyone who can reach port 80 can generate. Put it behind a
+firewall, VPN or an auth proxy if the server is public. ComfyUI is bound to localhost only. The LLM
+endpoint requires the API key in `.env`.
+
+## Licensing
+
+This repository's code is provided as-is. The models carry their own licenses:
+
+- **MiniMax H3** and community add-ons built on it (Regenerate-2K LoRAs, fast VAE) are under the
+  H3 Community License. It excludes use in, and of outputs in, the US, EU, UK and South Korea, requires
+  a "Powered by MiniMax H3" credit (shown in the UI footer) and has revenue limits. Read it before
+  commercial use.
+- **Qwen3.8-27B abliterated** is Apache-2.0; the OpenH3-IR compiler and the H3 latent upscaler are
+  Apache-2.0.

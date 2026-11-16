@@ -1,0 +1,173 @@
+{
+  "1": {
+    "class_type": "UNETLoader",
+    "_meta": {"title": "Load H3 DiT (ref2va with refs, fl2va for text-only / frames)"},
+    "inputs": {
+      "unet_name": "minimax_h3_fl2va_pruned_fp8_scaled.safetensors",
+      "weight_dtype": "default"
+    }
+  },
+  "2": {
+    "class_type": "CLIPLoader",
+    "_meta": {"title": "Load Qwen3-VL text encoder"},
+    "inputs": {
+      "clip_name": "qwen3vl_32b_minimax_h3_int8_convrot.safetensors",
+      "type": "minimax",
+      "device": "default"
+    }
+  },
+  "3": {
+    "class_type": "VAELoader",
+    "_meta": {"title": "Load H3 video VAE"},
+    "inputs": {
+      "vae_name": "minimax_h3_video_vae_fp16.safetensors"
+    }
+  },
+  "4": {
+    "class_type": "VAELoader",
+    "_meta": {"title": "Load H3 audio VAE"},
+    "inputs": {
+      "vae_name": "minimax_h3_audio_vae_fp32.safetensors"
+    }
+  },
+  "5": {
+    "class_type": "MiniMaxH3ReferenceToVideo",
+    "_meta": {"title": "MiniMax H3 Reference to Video (ref2va)"},
+    "inputs": {
+      "clip": ["2", 0],
+      "vae": ["3", 0],
+      "audio_vae": ["4", 0],
+      "prompt": ["9", 0],
+      "width": 1344,
+      "height": 768,
+      "length": 124,
+      "ref_image_size": "match"
+    }
+  },
+  "6": {
+    "class_type": "MiniMaxH3ImageToVideo",
+    "_meta": {"title": "MiniMax H3 Image to Video (t2va / fl2va)"},
+    "inputs": {
+      "clip": ["2", 0],
+      "vae": ["3", 0],
+      "prompt": ["9", 0],
+      "width": 1344,
+      "height": 768,
+      "length": 124
+    }
+  },
+  "7": {
+    "class_type": "LoadImage",
+    "_meta": {"title": "Start frame"},
+    "inputs": {
+      "image": "start.png"
+    }
+  },
+  "8": {
+    "class_type": "LoadImage",
+    "_meta": {"title": "End frame"},
+    "inputs": {
+      "image": "end.png"
+    }
+  },
+  "9": {
+    "class_type": "PrimitiveStringMultiline",
+    "_meta": {"title": "Final H3 prompt"},
+    "inputs": {
+      "value": ""
+    }
+  },
+  "10": {
+    "class_type": "LoraLoaderModelOnly",
+    "_meta": {"title": "Ref2V Turbo 4-step LoRA (quality=fast only)"},
+    "inputs": {
+      "model": ["1", 0],
+      "lora_name": "minimax_h3_ref2v_turbo_4step_v0.1_comfyui_bf16.safetensors",
+      "strength_model": 1.0
+    }
+  },
+  "11": {
+    "class_type": "RandomNoise",
+    "_meta": {"title": "RandomNoise"},
+    "inputs": {
+      "noise_seed": 0
+    }
+  },
+  "12": {
+    "class_type": "BasicGuider",
+    "_meta": {"title": "BasicGuider (CFG 1)"},
+    "inputs": {
+      "model": ["10", 0],
+      "conditioning": ["6", 0]
+    }
+  },
+  "13": {
+    "class_type": "KSamplerSelect",
+    "_meta": {"title": "KSamplerSelect"},
+    "inputs": {
+      "sampler_name": "res_multistep"
+    }
+  },
+  "14": {
+    "class_type": "BasicScheduler",
+    "_meta": {"title": "BasicScheduler"},
+    "inputs": {
+      "model": ["10", 0],
+      "scheduler": "simple",
+      "steps": 20,
+      "denoise": 1.0
+    }
+  },
+  "15": {
+    "class_type": "SamplerCustomAdvanced",
+    "_meta": {"title": "SamplerCustomAdvanced"},
+    "inputs": {
+      "noise": ["11", 0],
+      "guider": ["12", 0],
+      "sampler": ["13", 0],
+      "sigmas": ["14", 0],
+      "latent_image": ["6", 1]
+    }
+  },
+  "16": {
+    "class_type": "VAEDecode",
+    "_meta": {"title": "VAE Decode (video)"},
+    "inputs": {
+      "samples": ["15", 0],
+      "vae": ["3", 0]
+    }
+  },
+  "17": {
+    "class_type": "VAEDecodeAudio",
+    "_meta": {"title": "VAE Decode Audio"},
+    "inputs": {
+      "samples": ["15", 0],
+      "vae": ["4", 0]
+    }
+  },
+  "18": {
+    "class_type": "VHS_VideoCombine",
+    "_meta": {"title": "Save MP4 (h264 + audio)"},
+    "inputs": {
+      "images": ["16", 0],
+      "audio": ["17", 0],
+      "frame_rate": 24,
+      "loop_count": 0,
+      "filename_prefix": "h3studio/draft",
+      "format": "video/h264-mp4",
+      "pix_fmt": "yuv420p",
+      "crf": 16,
+      "save_metadata": false,
+      "trim_to_audio": false,
+      "pingpong": false,
+      "save_output": true
+    }
+  },
+  "19": {
+    "class_type": "H3StudioSaveText",
+    "_meta": {"title": "Brief (final prompt)"},
+    "inputs": {
+      "text": ["9", 0]
+    }
+  }
+}

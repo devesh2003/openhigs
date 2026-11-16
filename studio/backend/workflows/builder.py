@@ -1,0 +1,564 @@
+"""Build ComfyUI API-format prompts for H3 Studio from the JSON templates beside this file.
+
+Pure stdlib: the backend never imports ComfyUI. Every public function deep-copies a template,
+patches inputs by node id and returns ``(api_prompt, output_node_ids)``.
+
+    build_draft(p)   -> draft_ir.json (enhance=True, OpenH3-IR writes the brief)
+                        draft_raw.json (enhance=False, core MiniMax H3 nodes only)
+    build_upscale(p) -> upscale_ic.json (Open-H3 Regenerate 2K IC refinement of one 124f window)
+
+Invalid requests raise ValueError with a message meant for the job's error field.
+"""
+from __future__ import annotations
+
+import copy
+import json
+import math
+import os
+import random
+import re
+from pathlib import Path
+
+TEMPLATE_DIR = Path(__file__).resolve().parent / "templates"
+
+FPS = 24
+ASPECTS = ("21:9", "16:9", "4:3", "1:1", "3:4", "9:16")
+CREATIVITY = ("restrained", "balanced", "bold", "extreme")
+QUALITY_STEPS = {"fast": 8, "standard": 20, "high": 28}
+MAX_SHOTS = 10
+MAX_REFS = {"images": 9, "videos": 3, "audios": 3}
+MAX_TRAY_FILES = 12
+
+TURBO_LORA_STRENGTH = 1.0
+BRIEF_SEED_MAX = 0xFFFFFFFFFFFFFF      # OpenH3IRCompile.seed max
+NOISE_SEED_MAX = 0xFFFFFFFFFFFFFFFF    # RandomNoise.noise_seed max
+
+DIT_REF2VA = "minimax_h3_ref2va_pruned_fp8_scaled.safetensors"
+DIT_FL2VA = "minimax_h3_fl2va_pruned_fp8_scaled.safetensors"
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
+DEFAULT_ENV_FILE = str(REPO_ROOT / ".env")
+DEFAULT_COMFY_USER_DIR = str(REPO_ROOT / "ComfyUI" / "user" / "default")
+DEFAULT_LLM_URL = "http://127.0.0.1:8000/v1"
+DEFAULT_LLM_MODEL = "qwen3.8-27b-abliterated"
+# Where OpenH3-IR reads endpoint credentials (they are deliberately not a widget value).
+OPENH3IR_KEY_STORE = ("openh3ir", "llm", "keys.json")
+
+IC_FRAMES = 124
+# Computed (W, H) per draft aspect: "1080p" = 1088 rows on the short edge, "2k" = 1440.
+# OpenH3RegenFinish crops 1088 -> 1080 on the short edge of non-square outputs.
+UPSCALE_TARGETS = {
+    "16:9": {"1080p": (1920, 1088), "2k": (2560, 1440)},
+    "9:16": {"1080p": (1088, 1920), "2k": (1440, 2560)},
+    "4:3": {"1080p": (1440, 1088), "2k": (1920, 1440)},
+    "3:4": {"1080p": (1088, 1440), "2k": (1440, 1920)},
+    "1:1": {"1080p": (1088, 1088), "2k": (1440, 1440)},
+    "21:9": {"1080p": (2560, 1088), "2k": (3392, 1440)},
+}
+
+# Draft-graph node ids (both draft templates share the render half).
+_D_LORA, _D_NOISE, _D_GUIDER, _D_SCHED, _D_SAMPLER = "10", "11", "12", "14", "15"
+_D_SAVE, _D_BRIEF = "18", "19"
+# draft_ir.json
+_IR_SETUP, _IR_MEDIA, _IR_MAIN = "1", "2", "3"
+# draft_raw.json
+_RAW_UNET, _RAW_VAE, _RAW_AUDIO_VAE = "1", "3", "4"
+_RAW_REF2VA, _RAW_I2V, _RAW_START, _RAW_END, _RAW_PROMPT = "5", "6", "7", "8", "9"
+# upscale_ic.json
+_UP_LOAD, _UP_DRAFT, _UP_PROMPT, _UP_COND = "1", "2", "10", "11"
+_UP_UPSCALE, _UP_NOISE, _UP_FINISH, _UP_SAVE = "14", "17", "22", "23"
+
+_TEMPLATE_CACHE: dict[str, dict] = {}
+
+_SPEAKS_OPEN = '@speaks("'
+_SPEAKS_CLOSE = '")'
+_MENTION = re.compile(r"@([\w-]+)", re.UNICODE)
+_LABEL_BAD = re.compile(r"[^A-Za-z0-9-]+")
+
+
+# --------------------------------------------------------------------------- public API
+
+def build_draft(p: dict) -> tuple[dict, dict]:
+    """A 768p-class draft render. enhance=True compiles a brief with OpenH3-IR first."""
+    if p.get("enhance"):
+        return _build_draft_ir(p)
+    return _build_draft_raw(p)
+
+
+def build_upscale(p: dict) -> tuple[dict, dict]:
+    """IC 2K refinement of one 124-frame / 24 fps draft window (an mp4 in ComfyUI's input dir)."""
+    video = _require_str(p, "video")
+    resolution = str(p.get("resolution") or "").lower()
+    width, height = _draft_size(p)
+    aspect = _nearest_aspect(width, height)
+    if resolution not in UPSCALE_TARGETS[aspect]:
+        raise ValueError(f"resolution must be one of {sorted(UPSCALE_TARGETS[aspect])}, got {p.get('resolution')!r}")
+    target_w, target_h = UPSCALE_TARGETS[aspect][resolution]
+
+    g = _template("upscale_ic.json")
+    g[_UP_LOAD]["inputs"]["video"] = video
+    draft = g[_UP_DRAFT]["inputs"]
+    draft["target_width"], draft["target_height"] = width, height
+    draft["frame_count"] = IC_FRAMES
+    g[_UP_PROMPT]["inputs"]["caption"] = str(p.get("brief") or "")
+    for nid in (_UP_COND, _UP_UPSCALE):
+        g[nid]["inputs"]["width"], g[nid]["inputs"]["height"] = target_w, target_h
+    g[_UP_COND]["inputs"]["length"] = IC_FRAMES
+    g[_UP_FINISH]["inputs"]["frame_count"] = IC_FRAMES
+    g[_UP_NOISE]["inputs"]["noise_seed"] = _noise_seed(p)
+    g[_UP_SAVE]["inputs"]["filename_prefix"] = _output_prefix(p)
+    return g, {"video": _UP_SAVE}
+
+
+# --------------------------------------------------------------------------- drafts
+
+def _build_draft_ir(p: dict) -> tuple[dict, dict]:
+    frames = _frames(p)
+    width, height = _draft_size(p)
+    aspect = _aspect(p, width, height)
+    refs = _refs(p)
+    start, end = p.get("start_frame"), p.get("end_frame")
+    if (start or end) and any(refs.values()):
+        raise ValueError("start/end frames cannot be combined with references: H3's frame job (fl2va) "
+                         "takes no reference pictures, clips or sounds")
+
+    slots, label_of = _tray(refs, start, end)
+    g = _template("draft_ir.json")
+
+    llm_url, llm_model, llm_key = _llm_settings()
+    setup = g[_IR_SETUP]["inputs"]
+    setup["llm_url"], setup["llm_model"] = llm_url, llm_model
+    _sync_llm_key(llm_url, llm_key)
+
+    g[_IR_MEDIA]["inputs"]["tray"] = json.dumps(slots, ensure_ascii=False)
+
+    main = g[_IR_MAIN]["inputs"]
+    main["intent"] = _ir_intent(_require_str(p, "prompt"), label_of)
+    main["seconds"] = frames / FPS
+    main["aspect"] = aspect
+    main["megapixels"] = _ir_megapixels(aspect, width, height)
+    main["creativity"] = _creativity(p)
+    main["silent"] = _silent(p)
+    main["shots"] = _shots(p)
+    seed = _noise_seed(p)
+    main["seed"] = int(p.get("brief_seed", seed)) % (BRIEF_SEED_MAX + 1)
+    if p.get("ref_image_size"):
+        main["sizing"] = _choice(p["ref_image_size"], ("match", "max"), "ref_image_size")
+    if p.get("spoken_language"):
+        main["spoken_language"] = str(p["spoken_language"])
+
+    _patch_render(g, p, model_source=[_IR_MAIN, 0], seed=seed)
+    return g, {"video": _D_SAVE, "brief": _D_BRIEF}
+
+
+def _build_draft_raw(p: dict) -> tuple[dict, dict]:
+    frames = _frames(p)
+    width, height = _draft_size(p)
+    # creativity / music / shots only steer the OpenH3-IR writer; validated here so a bad request
+    # fails the same way in both modes.
+    _creativity(p), _silent(p), _shots(p)
+    refs = _refs(p)
+    start, end = p.get("start_frame"), p.get("end_frame")
+    if (start or end) and any(refs.values()):
+        raise ValueError("start/end frames cannot be combined with references: H3's frame job (fl2va) "
+                         "takes no reference pictures, clips or sounds")
+
+    g = _template("draft_raw.json")
+    tags = _h3_tags(refs)
+    g[_RAW_PROMPT]["inputs"]["value"] = _raw_prompt(_require_str(p, "prompt"), tags)
+
+    if any(refs.values()):
+        cond = _RAW_REF2VA
+        g[_RAW_UNET]["inputs"]["unet_name"] = DIT_REF2VA
+        for nid in (_RAW_I2V, _RAW_START, _RAW_END):
+            del g[nid]
+        _add_ref_loaders(g, refs)
+        if p.get("ref_image_size"):
+            g[cond]["inputs"]["ref_image_size"] = _choice(p["ref_image_size"], ("match", "max"), "ref_image_size")
+    else:
+        cond = _RAW_I2V
+        g[_RAW_UNET]["inputs"]["unet_name"] = DIT_FL2VA
+        del g[_RAW_REF2VA]
+        for nid, name, key in ((_RAW_START, start, "first_frame"), (_RAW_END, end, "last_frame")):
+            if name:
+                g[nid]["inputs"]["image"] = str(name)
+                g[cond]["inputs"][key] = [nid, 0]
+            else:
+                del g[nid]
+
+    c = g[cond]["inputs"]
+    c["width"], c["height"], c["length"] = width, height, frames
+    g[_D_GUIDER]["inputs"]["conditioning"] = [cond, 0]
+    g[_D_SAMPLER]["inputs"]["latent_image"] = [cond, 1]
+
+    _patch_render(g, p, model_source=[_RAW_UNET, 0], seed=_noise_seed(p))
+    return g, {"video": _D_SAVE, "brief": _D_BRIEF}
+
+
+def _patch_render(g: dict, p: dict, model_source: list, seed: int) -> None:
+    quality = _choice(p.get("quality") or "standard", tuple(QUALITY_STEPS), "quality")
+    steps = int(p.get("steps") or QUALITY_STEPS[quality])
+    if steps < 1:
+        raise ValueError(f"steps must be >= 1, got {steps}")
+    if quality == "fast":
+        g[_D_LORA]["inputs"]["strength_model"] = TURBO_LORA_STRENGTH
+    else:
+        _bypass(g, _D_LORA, model_source)
+    g[_D_SCHED]["inputs"]["steps"] = steps
+    g[_D_NOISE]["inputs"]["noise_seed"] = seed
+    g[_D_SAVE]["inputs"]["filename_prefix"] = _output_prefix(p)
+
+
+def _add_ref_loaders(g: dict, refs: dict) -> None:
+    """Loader nodes for every reference, wired into MiniMaxH3ReferenceToVideo's autogrow slots
+    (0-based, in request order: images, then videos with paired soundtracks, then audios)."""
+    cond = g[_RAW_REF2VA]["inputs"]
+    for i, ref in enumerate(refs["images"]):
+        nid = str(100 + i)
+        g[nid] = {"class_type": "LoadImage", "_meta": {"title": f"Ref image {i + 1}"},
+                  "inputs": {"image": ref["file"]}}
+        cond[f"ref_images.ref_image_{i}"] = [nid, 0]
+    for k, ref in enumerate(refs["videos"]):
+        nid = str(120 + k)
+        g[nid] = {"class_type": "VHS_LoadVideo", "_meta": {"title": f"Ref video {k + 1}"},
+                  "inputs": {"video": ref["file"], "force_rate": FPS, "custom_width": 0, "custom_height": 0,
+                             "frame_load_cap": 0, "skip_first_frames": 0, "select_every_nth": 1,
+                             "format": "None"}}
+        cond[f"ref_videos.ref_video_{k}"] = [nid, 0]
+        if ref["audio"]:
+            cond[f"ref_video_audios.ref_video_audio_{k}"] = [nid, 2]
+    for j, ref in enumerate(refs["audios"]):
+        nid = str(140 + j)
+        g[nid] = {"class_type": "LoadAudio", "_meta": {"title": f"Ref audio {j + 1}"},
+                  "inputs": {"audio": ref["file"]}}
+        cond[f"ref_audios.ref_audio_{j}"] = [nid, 0]
+
+
+# --------------------------------------------------------------------------- references & prompts
+
+def _refs(p: dict) -> dict:
+    """Normalised refs: {'images'|'videos'|'audios': [{'file', 'name', 'label', 'audio', 'role', 'note'}]}."""
+    out = {}
+    taken: set[str] = set()
+    default_prefix = {"images": "picture", "videos": "video", "audios": "audio"}
+    for kind in ("images", "videos", "audios"):
+        items = []
+        for n, ref in enumerate(p.get(kind) or [], start=1):
+            if isinstance(ref, str):
+                ref = {"file": ref}
+            file = str(ref.get("file") or "").strip()
+            if not file:
+                raise ValueError(f"{kind}[{n - 1}] has no file")
+            name = str(ref.get("name") or "").strip()
+            label = _unique_label(_label(name) or f"{default_prefix[kind]}{n}", taken)
+            items.append({"file": file, "name": name, "label": label,
+                          "audio": kind == "videos" and bool(ref.get("audio") or ref.get("has_audio")),
+                          "role": str(ref.get("role") or "").strip(), "note": str(ref.get("note") or "").strip()})
+        if len(items) > MAX_REFS[kind]:
+            raise ValueError(f"H3 takes at most {MAX_REFS[kind]} {kind}, got {len(items)}")
+        out[kind] = items
+    return out
+
+
+def _label(name: str) -> str:
+    label = _LABEL_BAD.sub("-", name).strip("-")
+    return label if re.search(r"[A-Za-z0-9]", label) else ""
+
+
+def _unique_label(label: str, taken: set[str]) -> str:
+    if label.lower() == "speaks":
+        label = "speaks-ref"
+    base, n = label, 2
+    while label.lower() in taken:
+        label, n = f"{base}-{n}", n + 1
+    taken.add(label.lower())
+    return label
+
+
+def _mention_map(refs: dict, value_of) -> dict[str, str]:
+    """lowercased @name (as typed, or its sanitised label) -> replacement."""
+    out: dict[str, str] = {}
+    for kind in ("images", "videos", "audios"):
+        for idx, ref in enumerate(refs[kind]):
+            value = value_of(kind, idx, ref)
+            out.setdefault(ref["label"].lower(), value)
+            if ref["name"]:
+                out.setdefault(ref["name"].lower(), value)
+    return out
+
+
+def _tray(refs: dict, start, end) -> tuple[list[dict], dict[str, str]]:
+    kinds = {"images": "picture", "videos": "video", "audios": "sound"}
+    slots = []
+    for kind in ("images", "videos", "audios"):
+        for ref in refs[kind]:
+            slot = {"kind": kinds[kind], "label": ref["label"], "file": ref["file"]}
+            if ref["role"]:
+                slot["role"] = ref["role"]
+            if ref["note"]:
+                slot["note"] = ref["note"]
+            slot["soundtrack"] = "paired" if ref["audio"] else "off"
+            slots.append(slot)
+    taken = {s["label"].lower() for s in slots}
+    for name, role, label in ((start, "frame_anchor_first", "start-frame"), (end, "frame_anchor_last", "end-frame")):
+        if name:
+            slots.append({"kind": "picture", "label": _unique_label(label, taken), "role": role,
+                          "file": str(name), "soundtrack": "off"})
+    files = sum(2 if s["soundtrack"] != "off" else 1 for s in slots)
+    if files > MAX_TRAY_FILES:
+        raise ValueError(f"OpenH3-IR takes at most {MAX_TRAY_FILES} files (a clip with its soundtrack counts "
+                         f"as two), got {files}")
+    return slots, _mention_map(refs, lambda kind, idx, ref: "@" + ref["label"])
+
+
+def _h3_tags(refs: dict) -> dict[str, str]:
+    """@name -> <Picture i> / <Video k> / <Audio j>, numbered the way MiniMaxH3ReferenceToVideo
+    presents them: images, then each video (its soundtrack's <Audio j> just before it), then audios."""
+    audio_no = 0
+    video_audio: list[int] = []
+    for ref in refs["videos"]:
+        if ref["audio"]:
+            audio_no += 1
+        video_audio.append(audio_no)
+    standalone = [audio_no + j + 1 for j in range(len(refs["audios"]))]
+
+    def tag(kind, idx, ref):
+        if kind == "images":
+            return f"<Picture {idx + 1}>"
+        if kind == "videos":
+            return f"<Video {idx + 1}>"
+        return f"<Audio {standalone[idx]}>"
+
+    return _mention_map(refs, tag)
+
+
+def _split_speaks(text: str) -> list[tuple[str, str]]:
+    """[('text', s) | ('spoken', words)], with @speaks("...") spans pulled out verbatim."""
+    pieces, i = [], 0
+    while True:
+        at = text.find(_SPEAKS_OPEN, i)
+        if at < 0:
+            pieces.append(("text", text[i:]))
+            return pieces
+        end = text.find(_SPEAKS_CLOSE, at + len(_SPEAKS_OPEN))
+        if end < 0:
+            raise ValueError('a spoken line was opened with @speaks(" and never closed')
+        pieces.append(("text", text[i:at]))
+        pieces.append(("spoken", text[at + len(_SPEAKS_OPEN):end]))
+        i = end + len(_SPEAKS_CLOSE)
+
+
+def _replace_mentions(text: str, mapping: dict[str, str], unknown) -> str:
+    return _MENTION.sub(lambda m: mapping.get(m.group(1).lower()) or unknown(m.group(1)), text)
+
+
+def _ir_intent(prompt: str, label_of: dict[str, str]) -> str:
+    """The prompt with @names rewritten to tray labels. Unknown mentions lose their @ (OpenH3-IR
+    refuses a mention of a slot that does not exist); @speaks lines pass through for the compiler."""
+    out = []
+    for kind, value in _split_speaks(prompt):
+        if kind == "spoken":
+            out.append(f'{_SPEAKS_OPEN}{value}{_SPEAKS_CLOSE}')
+        else:
+            out.append(_replace_mentions(value, label_of, lambda name: name))
+    return "".join(out)
+
+
+def _raw_prompt(prompt: str, tags: dict[str, str]) -> str:
+    """The prompt H3 encodes directly: @names become H3 reference tags, @speaks("x") becomes "x"."""
+    out = []
+    for kind, value in _split_speaks(prompt):
+        if kind == "spoken":
+            out.append(f'"{value}"')
+        else:
+            out.append(_replace_mentions(value, tags, lambda name: "@" + name))
+    return "".join(out)
+
+
+# --------------------------------------------------------------------------- params
+
+def _frames(p: dict) -> int:
+    frames = int(p.get("frames") or 124)
+    if frames < 5:
+        raise ValueError(f"frames must be >= 5, got {frames}")
+    return frames + (5 - frames) % 17
+
+
+def _draft_size(p: dict) -> tuple[int, int]:
+    try:
+        width, height = int(p["width"]), int(p["height"])
+    except (KeyError, TypeError, ValueError):
+        raise ValueError("width and height are required integers") from None
+    if width < 32 or height < 32:
+        raise ValueError(f"width/height must be >= 32, got {width}x{height}")
+    return _round32(width), _round32(height)
+
+
+def _round32(v: float) -> int:
+    return max(32, int(math.floor(v / 32 + 0.5)) * 32)
+
+
+def _nearest_aspect(width: int, height: int) -> str:
+    r = math.log(width / height)
+    return min(ASPECTS, key=lambda a: abs(r - math.log(_ratio(a))))
+
+
+def _ratio(aspect: str) -> float:
+    a, b = aspect.split(":")
+    return float(a) / float(b)
+
+
+def _aspect(p: dict, width: int, height: int) -> str:
+    aspect = str(p.get("aspect") or "")
+    return aspect if aspect in ASPECTS else _nearest_aspect(width, height)
+
+
+def _adapt_canvas(width: float, height: float) -> tuple[int, int]:
+    """h3ir.grid.adapt_canvas: 768 short edge, area capped at 768*1344, per-axis round to 32."""
+    ratio = width / height
+    nom_w, nom_h = (768 * ratio, 768) if ratio >= 1.0 else (768, 768 / ratio)
+    if nom_w * nom_h > 768 * 1344:
+        s = math.sqrt(768 * 1344 / (nom_w * nom_h))
+        nom_w, nom_h = nom_w * s, nom_h * s
+    return max(32, round(nom_w / 32) * 32), max(32, round(nom_h / 32) * 32)
+
+
+def _canvas_for(aspect: str, megapixels: float | None) -> tuple[int, int]:
+    """h3ir.grid.canvas_for_aspect."""
+    a, b = (float(x) for x in aspect.split(":"))
+    if megapixels is None:
+        return _adapt_canvas(int(a * 1000), int(b * 1000))
+    ratio = a / b
+    h = math.sqrt(megapixels * 1_000_000 / ratio)
+    return max(32, round(h * ratio / 32) * 32), max(32, round(h / 32) * 32)
+
+
+def _ir_megapixels(aspect: str, width: int, height: int) -> float:
+    """The OpenH3IRCompile `megapixels` value whose canvas is exactly width x height.
+
+    0 keeps H3's native 768-short-edge canvas. Otherwise the compiler rounds the value to 0.01, so
+    the 0.01 step closest to width*height that lands on the same canvas is returned.
+    """
+    if _canvas_for(aspect, None) == (width, height):
+        return 0.0
+    want = width * height / 1e6
+    hits = [m / 100 for m in range(25, 251) if _canvas_for(aspect, m / 100) == (width, height)]
+    if not hits:
+        raise ValueError(f"{width}x{height} is not a canvas OpenH3-IR can produce for aspect {aspect}")
+    return min(hits, key=lambda m: abs(m - want))
+
+
+def _creativity(p: dict) -> str:
+    return _choice(p.get("creativity") or "balanced", CREATIVITY, "creativity")
+
+
+def _silent(p: dict) -> bool:
+    return _choice(p.get("music") or "auto", ("auto", "none"), "music") == "none"
+
+
+def _shots(p: dict) -> str:
+    shots = p.get("shots", "auto")
+    if shots in (None, "", "auto"):
+        return "auto"
+    try:
+        n = int(shots)
+    except (TypeError, ValueError):
+        raise ValueError(f"shots must be 'auto' or 1..{MAX_SHOTS}, got {shots!r}") from None
+    if not 1 <= n <= MAX_SHOTS:
+        raise ValueError(f"shots must be 'auto' or 1..{MAX_SHOTS}, got {shots!r}")
+    return str(n)
+
+
+def _noise_seed(p: dict) -> int:
+    seed = p.get("seed")
+    if seed is None:
+        seed = random.SystemRandom().randrange(0, 2 ** 53)
+    return int(seed) % (NOISE_SEED_MAX + 1)
+
+
+def _output_prefix(p: dict) -> str:
+    prefix = str(p.get("output_prefix") or "").strip().lstrip("/")
+    if not prefix or ".." in prefix.split("/"):
+        raise ValueError(f"output_prefix must be a relative path under ComfyUI's output dir, got {prefix!r}")
+    return prefix
+
+
+def _choice(value, options: tuple, what: str):
+    if value not in options:
+        raise ValueError(f"{what} must be one of {list(options)}, got {value!r}")
+    return value
+
+
+def _require_str(p: dict, key: str) -> str:
+    value = p.get(key)
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"{key} is required")
+    return value
+
+
+# --------------------------------------------------------------------------- LLM endpoint
+
+def _read_env_file(path: str) -> dict[str, str]:
+    env: dict[str, str] = {}
+    try:
+        with open(path, encoding="utf-8") as fh:
+            for line in fh:
+                line = line.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                key, value = line.split("=", 1)
+                key = key.strip()
+                if key.startswith("export "):
+                    key = key[len("export "):].strip()
+                env[key] = value.strip().strip('"').strip("'")
+    except OSError:
+        pass
+    return env
+
+
+def _llm_settings() -> tuple[str, str, str]:
+    env = _read_env_file(os.environ.get("H3STUDIO_ENV_FILE", DEFAULT_ENV_FILE))
+    url = (env.get("LLM_BASE_URL") or DEFAULT_LLM_URL).strip().rstrip("/")
+    model = (env.get("LLM_MODEL") or DEFAULT_LLM_MODEL).strip()
+    return url, model, env.get("LLM_API_KEY", "")
+
+
+def _sync_llm_key(url: str, key: str) -> None:
+    """OpenH3IRSetup has no API-key input: the compiler reads `<comfy user>/openh3ir/llm/keys.json`
+    (keyed by the exact base URL), else $H3IR_LLM_KEY. Keep that store in step with .env.
+    Best effort: a failure here leaves the env-var fallback."""
+    if not key:
+        return
+    path = Path(os.environ.get("H3STUDIO_COMFY_USER_DIR", DEFAULT_COMFY_USER_DIR), *OPENH3IR_KEY_STORE)
+    try:
+        saved = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+        if not isinstance(saved, dict):
+            saved = {}
+        if saved.get(url) == key:
+            return
+        saved[url] = key
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(saved, indent=1), encoding="utf-8")
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, path)
+    except (OSError, ValueError):
+        pass
+
+
+# --------------------------------------------------------------------------- graph helpers
+
+def _template(name: str) -> dict:
+    if name not in _TEMPLATE_CACHE:
+        with open(TEMPLATE_DIR / name, encoding="utf-8") as fh:
+            _TEMPLATE_CACHE[name] = json.load(fh)
+    return copy.deepcopy(_TEMPLATE_CACHE[name])
+
+
+def _bypass(g: dict, node_id: str, source: list) -> None:
+    """Remove a single-output pass-through node, pointing its consumers at `source`."""
+    del g[node_id]
+    for node in g.values():
+        for key, value in node["inputs"].items():
+            if isinstance(value, list) and len(value) == 2 and value[0] == node_id:
+                node["inputs"][key] = list(source)

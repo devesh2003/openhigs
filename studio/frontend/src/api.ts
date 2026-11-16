@@ -1,0 +1,356 @@
+/* Typed client for the H3 Studio backend. See docs/API.md */
+
+export type Aspect = 'auto' | '21:9' | '16:9' | '4:3' | '1:1' | '3:4' | '9:16'
+export type QualityId = 'fast' | 'standard' | 'high'
+export type Creativity = 'restrained' | 'balanced' | 'bold' | 'extreme'
+export type Music = 'auto' | 'none'
+export type UploadKind = 'image' | 'video' | 'audio'
+export type JobStatus = 'queued' | 'running' | 'done' | 'error' | 'cancelled'
+export type JobKind = 'draft' | 'upscale'
+/** Drafts report `{short side}p` (768p for 16:9, 992p for 1:1, …); upscales are 1080p / 2k. */
+export type Resolution = '768p' | '1080p' | '2k' | (string & {})
+export type UpscaleResolution = '1080p' | '2k'
+
+export interface QualityOption {
+  id: QualityId
+  label: string
+  steps: number
+}
+
+export interface Config {
+  aspect_ratios: Aspect[]
+  draft_sizes: Partial<Record<Exclude<Aspect, 'auto'>, [number, number]>>
+  legal_frames: number[]
+  fps: number
+  duration_range: [number, number]
+  qualities: QualityOption[]
+  creativity: Creativity[]
+  limits: {
+    images: number
+    videos: number
+    audios: number
+    total: number
+    prompt_chars: number
+    takes: number
+  }
+  upscale_resolutions: UpscaleResolution[]
+  llm_ready: boolean
+  comfy_ready: boolean
+  gpu_ready: boolean
+}
+
+export interface Upload {
+  id: string
+  kind: UploadKind
+  filename: string
+  url: string
+  thumb_url: string | null
+  width: number | null
+  height: number | null
+  duration_s: number | null
+}
+
+export interface ReferenceParam {
+  upload_id: string
+  name: string
+}
+
+export interface GenerateRequest {
+  prompt: string
+  enhance: boolean
+  duration_s: number
+  aspect: Aspect
+  quality: QualityId
+  takes: number
+  seed: number | null
+  music: Music
+  creativity: Creativity
+  shots: 'auto' | number
+  references: ReferenceParam[]
+  start_frame: string | null
+  end_frame: string | null
+}
+
+export interface UpscaleEntry {
+  resolution: UpscaleResolution
+  job_id: string
+  status: JobStatus
+  progress: number
+  video_url: string | null
+}
+
+export interface Job {
+  id: string
+  kind: JobKind
+  parent_id: string | null
+  status: JobStatus
+  progress: number
+  stage: string | null
+  queue_position: number | null
+  params: GenerateRequest
+  brief: string | null
+  seed: number | null
+  width: number | null
+  height: number | null
+  frames: number | null
+  duration_s: number | null
+  video_url: string | null
+  thumb_url: string | null
+  resolution: Resolution | null
+  error: string | null
+  created_at: string
+  finished_at: string | null
+  elapsed_s: number | null
+  upscales: UpscaleEntry[]
+}
+
+export interface Health {
+  ok: boolean
+  comfy: boolean
+  llm: boolean
+  gpu: boolean
+}
+
+export type WsMessage = { type: 'job'; job: Job }
+
+export class ApiError extends Error {
+  status: number
+  constructor(message: string, status: number) {
+    super(message)
+    this.status = status
+  }
+}
+
+export const DEFAULT_CONFIG: Config = {
+  aspect_ratios: ['auto', '21:9', '16:9', '4:3', '1:1', '3:4', '9:16'],
+  draft_sizes: {
+    '21:9': [1504, 640],
+    '16:9': [1344, 768],
+    '4:3': [1152, 864],
+    '1:1': [992, 992],
+    '3:4': [864, 1152],
+    '9:16': [768, 1344],
+  },
+  legal_frames: [124, 141, 158, 175, 192, 209, 226, 243, 260, 277, 294, 311, 328, 345, 362],
+  fps: 24,
+  duration_range: [5, 15],
+  qualities: [
+    { id: 'fast', label: 'Fast', steps: 8 },
+    { id: 'standard', label: 'Standard', steps: 20 },
+    { id: 'high', label: 'High', steps: 28 },
+  ],
+  creativity: ['restrained', 'balanced', 'bold', 'extreme'],
+  limits: { images: 9, videos: 3, audios: 3, total: 12, prompt_chars: 7000, takes: 4 },
+  upscale_resolutions: ['1080p', '2k'],
+  llm_ready: false,
+  comfy_ready: false,
+  gpu_ready: false,
+}
+
+export const isMock =
+  typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('mock') === '1'
+
+async function parseError(res: Response): Promise<ApiError> {
+  let message = `${res.status} ${res.statusText}`.trim()
+  try {
+    const body: unknown = await res.json()
+    if (body && typeof body === 'object' && 'detail' in body) {
+      const detail = (body as { detail: unknown }).detail
+      if (typeof detail === 'string') message = detail
+      else if (Array.isArray(detail))
+        message = detail
+          .map((d) => (d && typeof d === 'object' && 'msg' in d ? String((d as { msg: unknown }).msg) : String(d)))
+          .join('; ')
+    } else if (body && typeof body === 'object' && 'error' in body) {
+      message = String((body as { error: unknown }).error)
+    }
+  } catch {
+    /* non-JSON error body */
+  }
+  return new ApiError(message, res.status)
+}
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  let res: Response
+  try {
+    res = await fetch(path, {
+      ...init,
+      headers: init?.body && !(init.body instanceof FormData) ? { 'Content-Type': 'application/json', ...init?.headers } : init?.headers,
+    })
+  } catch {
+    throw new ApiError('Cannot reach the H3 Studio backend', 0)
+  }
+  if (!res.ok) throw await parseError(res)
+  return (await res.json()) as T
+}
+
+/* ---------------------------------------------------------------- uploads cache
+ * Job params only carry `upload_id` for references; we remember Upload objects
+ * locally so "Reuse settings" can show thumbnails again. */
+const UPLOAD_CACHE_KEY = 'h3studio.uploads.v1'
+
+function readUploadCache(): Record<string, Upload> {
+  try {
+    return JSON.parse(localStorage.getItem(UPLOAD_CACHE_KEY) ?? '{}') as Record<string, Upload>
+  } catch {
+    return {}
+  }
+}
+
+export function rememberUpload(u: Upload) {
+  try {
+    const cache = readUploadCache()
+    cache[u.id] = u
+    const entries = Object.entries(cache)
+    const trimmed = entries.length > 300 ? Object.fromEntries(entries.slice(-300)) : cache
+    localStorage.setItem(UPLOAD_CACHE_KEY, JSON.stringify(trimmed))
+  } catch {
+    /* storage full or unavailable */
+  }
+}
+
+export function lookupUpload(id: string): Upload | null {
+  return readUploadCache()[id] ?? null
+}
+
+/* ---------------------------------------------------------------- real client */
+interface Client {
+  getConfig(): Promise<Config>
+  getHealth(): Promise<Health>
+  listJobs(): Promise<Job[]>
+  getJob(id: string): Promise<Job>
+  generate(req: GenerateRequest): Promise<Job[]>
+  upscale(id: string, resolution: UpscaleResolution): Promise<Job>
+  cancel(id: string): Promise<Job>
+  remove(id: string): Promise<void>
+  upload(file: File, onProgress?: (fraction: number) => void, signal?: AbortSignal): Promise<Upload>
+  subscribe(onMessage: (msg: WsMessage) => void, onStatus: (connected: boolean) => void): () => void
+}
+
+function uploadXhr(file: File, onProgress?: (f: number) => void, signal?: AbortSignal): Promise<Upload> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest()
+    const form = new FormData()
+    form.append('file', file)
+    xhr.open('POST', '/api/uploads')
+    xhr.responseType = 'json'
+    xhr.upload.onprogress = (e) => {
+      if (e.lengthComputable && onProgress) onProgress(e.loaded / e.total)
+    }
+    xhr.onload = () => {
+      if (xhr.status >= 200 && xhr.status < 300) {
+        resolve(xhr.response as Upload)
+      } else {
+        const body = xhr.response as { detail?: unknown } | null
+        const msg = typeof body?.detail === 'string' ? body.detail : `Upload failed (${xhr.status})`
+        reject(new ApiError(msg, xhr.status))
+      }
+    }
+    xhr.onerror = () => reject(new ApiError('Upload failed: backend unreachable', 0))
+    xhr.onabort = () => reject(new ApiError('Upload cancelled', 0))
+    signal?.addEventListener('abort', () => xhr.abort())
+    xhr.send(form)
+  })
+}
+
+function subscribeWs(onMessage: (msg: WsMessage) => void, onStatus: (connected: boolean) => void): () => void {
+  let ws: WebSocket | null = null
+  let closed = false
+  let attempt = 0
+  let timer: ReturnType<typeof setTimeout> | undefined
+
+  const connect = () => {
+    if (closed) return
+    const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
+    ws = new WebSocket(`${proto}//${window.location.host}/ws`)
+    ws.onopen = () => {
+      attempt = 0
+      onStatus(true)
+    }
+    ws.onmessage = (ev) => {
+      try {
+        const msg = JSON.parse(String(ev.data)) as WsMessage
+        if (msg && msg.type === 'job' && msg.job) onMessage(msg)
+      } catch {
+        /* ignore malformed frames */
+      }
+    }
+    ws.onclose = () => {
+      onStatus(false)
+      if (closed) return
+      const delay = Math.min(15000, 500 * 2 ** attempt) + Math.random() * 400
+      attempt += 1
+      timer = setTimeout(connect, delay)
+    }
+    ws.onerror = () => ws?.close()
+  }
+
+  connect()
+  return () => {
+    closed = true
+    if (timer) clearTimeout(timer)
+    if (ws) {
+      ws.onclose = null
+      ws.onerror = null
+      ws.onmessage = null
+      ws.close()
+    }
+  }
+}
+
+const realClient: Client = {
+  getConfig: () => request<Config>('/api/config'),
+  getHealth: () => request<Health>('/api/health'),
+  listJobs: async () => (await request<{ jobs: Job[] }>('/api/jobs')).jobs,
+  getJob: (id) => request<Job>(`/api/jobs/${encodeURIComponent(id)}`),
+  generate: async (req) =>
+    (await request<{ jobs: Job[] }>('/api/generate', { method: 'POST', body: JSON.stringify(req) })).jobs,
+  upscale: (id, resolution) =>
+    request<Job>(`/api/jobs/${encodeURIComponent(id)}/upscale`, {
+      method: 'POST',
+      body: JSON.stringify({ resolution }),
+    }),
+  cancel: (id) => request<Job>(`/api/jobs/${encodeURIComponent(id)}/cancel`, { method: 'POST' }),
+  remove: async (id) => {
+    await request<{ ok: boolean }>(`/api/jobs/${encodeURIComponent(id)}`, { method: 'DELETE' })
+  },
+  upload: uploadXhr,
+  subscribe: subscribeWs,
+}
+
+let clientPromise: Promise<Client> | null = null
+function getClient(): Promise<Client> {
+  if (!clientPromise) {
+    clientPromise = isMock ? import('./mock').then((m) => m.mockClient) : Promise.resolve(realClient)
+  }
+  return clientPromise
+}
+
+export const api: Client = {
+  getConfig: async () => (await getClient()).getConfig(),
+  getHealth: async () => (await getClient()).getHealth(),
+  listJobs: async () => (await getClient()).listJobs(),
+  getJob: async (id) => (await getClient()).getJob(id),
+  generate: async (req) => (await getClient()).generate(req),
+  upscale: async (id, r) => (await getClient()).upscale(id, r),
+  cancel: async (id) => (await getClient()).cancel(id),
+  remove: async (id) => (await getClient()).remove(id),
+  upload: async (file, onProgress, signal) => {
+    const u = await (await getClient()).upload(file, onProgress, signal)
+    rememberUpload(u)
+    return u
+  },
+  subscribe: (onMessage, onStatus) => {
+    let unsub: (() => void) | null = null
+    let cancelled = false
+    void getClient().then((c) => {
+      if (!cancelled) unsub = c.subscribe(onMessage, onStatus)
+    })
+    return () => {
+      cancelled = true
+      unsub?.()
+    }
+  },
+}
+
+export type { Client }

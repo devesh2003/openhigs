@@ -1,0 +1,7 @@
+# Hugging Face weights, pinned to tested revisions.
+# Format: <local dir relative to repo root> <hf repo> <revision> <file>...   ("*" = whole repo)
+weights/comfy-h3         Comfy-Org/MiniMax-H3                              4b53a35191437de05370da548e59aeabe2a5a09a  diffusion_models/minimax_h3_ref2va_pruned_fp8_scaled.safetensors diffusion_models/minimax_h3_fl2va_pruned_fp8_scaled.safetensors text_encoders/qwen3vl_32b_minimax_h3_int8_convrot.safetensors vae/minimax_h3_video_vae_fp16.safetensors vae/minimax_h3_audio_vae_fp32.safetensors loras/minimax_h3_ref2v_turbo_4step_v0.1_comfyui_bf16.safetensors
+weights/regen-ic         Efficient-Large-Model/Open-H3-Regenerate-2K-IC    54a7104b204fb46486cf85c2f600942118186d57  lora/minimax_h3_lms_v1.0_r64.safetensors latent_upsampler/minimax_h3_latent_upscaler_3d_conv_v1_bf16.safetensors vae_fast/fast_h3_vae_v2_24l.safetensors
+weights/regen-ic-comfy   slmonker/Open-H3-Regenerate-2K-IC-ComfyUI         7d6e5e288e9ff9d6f6812abb6540e84327fa74bf  minimax_h3_open_regenerate_2k_ic_comfy_bf16.safetensors
+weights/hyperflow-comfy  drbaph/MiniMax-H3-Turbo-Lora-ComfyUI              bb2bc497cbaca89dadd0bcf1856eed4f8275be20  minimax_h3_hyperflow_8step_v1.0_comfyui_pruned_bf16.safetensors
+llm/src                  huihui-ai/Huihui-Qwen3.8-27B-abliterated          739e3c5b89849f6c238ce1e5b70008612ae42cdd  *

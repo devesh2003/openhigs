@@ -1,0 +1,121 @@
+"""SQLite persistence (small, local; synchronous sqlite3 calls are sub-millisecond in WAL mode)."""
+from __future__ import annotations
+
+import json
+import sqlite3
+import threading
+from pathlib import Path
+from typing import Any
+
+JOB_COLUMNS = [
+    "id", "kind", "parent_id", "status", "progress", "stage", "params", "brief", "seed",
+    "width", "height", "frames", "duration_s", "video_url", "thumb_url", "resolution", "error",
+    "created_at", "started_at", "finished_at", "extra",
+]
+JSON_JOB_COLUMNS = {"params", "extra"}
+
+UPLOAD_COLUMNS = [
+    "id", "kind", "filename", "ext", "mime", "size", "width", "height", "duration_s",
+    "has_thumb", "created_at",
+]
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS jobs (
+    id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL,
+    parent_id TEXT,
+    status TEXT NOT NULL,
+    progress REAL NOT NULL DEFAULT 0,
+    stage TEXT,
+    params TEXT,
+    brief TEXT,
+    seed INTEGER,
+    width INTEGER,
+    height INTEGER,
+    frames INTEGER,
+    duration_s REAL,
+    video_url TEXT,
+    thumb_url TEXT,
+    resolution TEXT,
+    error TEXT,
+    created_at REAL NOT NULL,
+    started_at REAL,
+    finished_at REAL,
+    extra TEXT
+);
+CREATE INDEX IF NOT EXISTS jobs_parent ON jobs(parent_id);
+CREATE TABLE IF NOT EXISTS uploads (
+    id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL,
+    filename TEXT,
+    ext TEXT,
+    mime TEXT,
+    size INTEGER,
+    width INTEGER,
+    height INTEGER,
+    duration_s REAL,
+    has_thumb INTEGER NOT NULL DEFAULT 0,
+    created_at REAL NOT NULL
+);
+"""
+
+
+class Database:
+    def __init__(self, path: Path):
+        self.path = path
+        self._lock = threading.Lock()
+        self._conn = sqlite3.connect(str(path), check_same_thread=False, isolation_level=None)
+        self._conn.row_factory = sqlite3.Row
+        self._conn.execute("PRAGMA journal_mode=WAL")
+        self._conn.execute("PRAGMA synchronous=NORMAL")
+        self._conn.executescript(SCHEMA)
+
+    def close(self) -> None:
+        with self._lock:
+            self._conn.close()
+
+    # jobs
+    def save_job(self, data: dict[str, Any]) -> None:
+        row = []
+        for col in JOB_COLUMNS:
+            val = data.get(col)
+            if col in JSON_JOB_COLUMNS:
+                val = json.dumps(val if val is not None else {})
+            row.append(val)
+        placeholders = ",".join("?" for _ in JOB_COLUMNS)
+        with self._lock:
+            self._conn.execute(
+                f"INSERT OR REPLACE INTO jobs ({','.join(JOB_COLUMNS)}) VALUES ({placeholders})", row
+            )
+
+    def load_jobs(self) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute("SELECT * FROM jobs ORDER BY created_at").fetchall()
+        out = []
+        for r in rows:
+            d = dict(r)
+            for col in JSON_JOB_COLUMNS:
+                try:
+                    d[col] = json.loads(d[col]) if d[col] else {}
+                except json.JSONDecodeError:
+                    d[col] = {}
+            out.append(d)
+        return out
+
+    def delete_job(self, job_id: str) -> None:
+        with self._lock:
+            self._conn.execute("DELETE FROM jobs WHERE id = ?", (job_id,))
+
+    # uploads
+    def save_upload(self, data: dict[str, Any]) -> None:
+        placeholders = ",".join("?" for _ in UPLOAD_COLUMNS)
+        with self._lock:
+            self._conn.execute(
+                f"INSERT OR REPLACE INTO uploads ({','.join(UPLOAD_COLUMNS)}) VALUES ({placeholders})",
+                [data.get(c) for c in UPLOAD_COLUMNS],
+            )
+
+    def get_upload(self, upload_id: str) -> dict[str, Any] | None:
+        with self._lock:
+            row = self._conn.execute("SELECT * FROM uploads WHERE id = ?", (upload_id,)).fetchone()
+        return dict(row) if row else None
