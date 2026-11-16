@@ -102,6 +102,11 @@ Upload responses (POST /api/uploads) now also include `name`, `size`, `is_asset:
 ## PATCH /api/assets/{id}  body `{"name":"hero-bottle"}` -> Asset (400 if the name has no letter or digit)
 ## DELETE /api/assets/{id} -> `{"ok":true}`; 409 `{"detail":"..."}` if a queued/running job uses it
 ## POST /api/assets/{id}/save -> Asset    (promote an existing non-asset Upload or clip into the library)
+## POST /api/assets/{id}/analyze -> Asset (re-run the video breakdown; 400 unless a 2-15 s video)
+
+Uploads/Assets that are 2-15 s videos carry `"analysis": {"status": "none|pending|running|done|error|stale",
+"text": "..."}` (null for other media): a timestamped breakdown written by the LLM after watching the clip.
+It is produced in the background after upload/clip and used as brief context when Enhance is on.
 
 ## POST /api/clip
 Trim a video or audio Upload/Asset to a sub-range. Output is re-encoded for H3: video h264 24 fps

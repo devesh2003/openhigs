@@ -9,6 +9,9 @@ GPU_UTIL="${LLM_GPU_UTIL:-0.34}"
 KV_DTYPE="${LLM_KV_DTYPE:-auto}"
 PORT="${LLM_PORT:-8000}"
 HOST="${LLM_HOST:-0.0.0.0}"
+# Native video input lets the studio have the model watch reference clips in full.
+MM_LIMIT="${LLM_MM_LIMIT:-{\"image\":12,\"video\":1\}}"
+VIDEO_FRAMES="${LLM_VIDEO_FRAMES:-32}"
 
 # Exposes /sleep and /wake_up, used to free VRAM during 2K upscales.
 export VLLM_SERVER_DEV_MODE=1
@@ -26,6 +29,7 @@ exec "$H3_ROOT/llm/vllm-venv/bin/vllm" serve "$MODEL_DIR" \
   --enable-chunked-prefill --max-num-batched-tokens 8192 \
   --max-num-seqs 16 \
   --enable-sleep-mode \
-  --limit-mm-per-prompt '{"image":12,"video":0}' \
+  --limit-mm-per-prompt "$MM_LIMIT" \
+  --media-io-kwargs "{\"video\":{\"num_frames\":$VIDEO_FRAMES}}" \
   --reasoning-parser qwen3 \
   --enable-prefix-caching

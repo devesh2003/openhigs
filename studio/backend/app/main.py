@@ -22,6 +22,8 @@ from pydantic import BaseModel, Field
 from . import config, media
 from .comfy import ComfyClient
 from .db import Database
+from . import analysis
+from .analysis import VideoAnalyst
 from .jobs import Broadcaster, JobManager, ValidationError, new_id, prepare_generate
 
 config.setup_logging()
@@ -33,6 +35,7 @@ class State:
     comfy: ComfyClient
     bus: Broadcaster
     jobs: JobManager
+    analyst: VideoAnalyst
 
 
 state = State()
@@ -103,6 +106,9 @@ async def lifespan(app: FastAPI):
     state.comfy = ComfyClient(config.COMFY_URL)
     state.bus = Broadcaster()
     state.jobs = JobManager(state.db, state.bus, state.comfy)
+    state.analyst = VideoAnalyst(state.db)
+    state.jobs.analyst = state.analyst
+    await state.analyst.start()
     await state.jobs.start()
     log.info("H3 Studio backend up: mode=%s comfy=%s llm=%s data=%s",
              "MOCK" if config.MOCK else "real", config.COMFY_URL, config.LLM_BASE_URL, config.DATA_DIR)
@@ -110,6 +116,7 @@ async def lifespan(app: FastAPI):
         yield
     finally:
         await state.jobs.stop()
+        await state.analyst.stop()
         await state.comfy.close()
         state.db.close()
         log.info("H3 Studio backend stopped")
@@ -189,7 +196,18 @@ def _upload_api(u: dict[str, Any]) -> dict[str, Any]:
         "width": u["width"], "height": u["height"], "duration_s": u["duration_s"],
         "size": u.get("size"), "is_asset": bool(u.get("is_asset")), "source_id": u.get("source_id"),
         "clip": clip, "created_at": _iso(u.get("created_at")),
+        "analysis": _analysis_api(u),
     }
+
+
+def _analysis_api(u: dict[str, Any]) -> dict[str, Any] | None:
+    """What the LLM saw when it watched a video (only clips short enough to be references)."""
+    if not analysis.eligible(u):
+        return None
+    status = u.get("analysis_status") or "none"
+    if status == "done" and u.get("analysis_version") != analysis.ANALYSIS_VERSION:
+        status = "stale"
+    return {"status": status, "text": u.get("analysis") if status in ("done", "stale") else None}
 
 
 def _is_image(path: Path) -> bool:
@@ -275,7 +293,8 @@ async def _ingest(file: UploadFile, *, is_asset: bool, name: str | None) -> dict
     state.db.save_upload(record)
     log.info("upload %s: %s %.1f MB %sx%s dur=%s asset=%s", uid, kind, size / 2**20, width, height,
              record["duration_s"], is_asset)
-    return record
+    state.analyst.schedule(uid)
+    return state.db.get_upload(uid) or record
 
 
 # ---------------------------------------------------------------- assets
@@ -328,6 +347,15 @@ async def rename_asset(upload_id: str, body: AssetPatch):
     if not re.search(r"[a-z0-9]", body.name.lower()):
         raise HTTPException(400, "Names need at least one letter or digit.")
     state.db.update_upload(upload_id, name=_asset_name(body.name))
+    return _upload_api(_get_upload(upload_id))
+
+
+@app.post("/api/assets/{upload_id}/analyze")
+async def analyze_asset(upload_id: str):
+    up = _get_upload(upload_id)
+    if not analysis.eligible(up):
+        raise HTTPException(400, "Only videos of 2-15 s (reference length) are analysed; clip it first.")
+    state.analyst.schedule(upload_id, force=True)
     return _upload_api(_get_upload(upload_id))
 
 
@@ -413,7 +441,8 @@ async def create_clip(req: ClipRequest):
     }
     state.db.save_upload(record)
     log.info("clip %s from %s: %.2f-%.2f s asset=%s", uid, src["id"], start, end, req.save_as_asset)
-    return _upload_api(record)
+    state.analyst.schedule(uid)
+    return _upload_api(state.db.get_upload(uid) or record)
 
 
 # ---------------------------------------------------------------- jobs

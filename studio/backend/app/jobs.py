@@ -276,6 +276,7 @@ class JobManager:
         self.db = db
         self.bus = broadcaster
         self.comfy = comfy
+        self.analyst: Any = None
         self.jobs: dict[str, Job] = {}
         self.queue: list[str] = []
         self.current: str | None = None

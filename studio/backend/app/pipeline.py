@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Any, Awaitable, Callable
 
 import httpx
 
-from . import config, media
+from . import analysis, config, media
 from .comfy import ComfyError, ComfyInterrupted, extract_text, find_video_outputs
 from .jobs import Job, JobError
 
@@ -207,6 +207,8 @@ async def run_draft(mgr: "JobManager", job: Job) -> None:
         spec["enhance"] = False
         mgr.set_progress(job, 0.02, "Prompt enhancer offline, using raw prompt")
     else:
+        if spec["enhance"]:
+            spec["prompt"] += await _video_context(mgr, job, x.get("refs", []))
         mgr.set_progress(job, 0.02, "Building workflow")
     api_prompt, outputs = await call_builder("build_draft", spec)
     tracker = ComfyTracker(mgr, job, api_prompt, outputs)
@@ -255,6 +257,22 @@ async def comfy_upscale_window(mgr: "JobManager", job: Job, parent: Job, i: int,
         await mgr.comfy.download(files[0], out)
     except ComfyError as e:
         raise JobError(str(e)) from e
+
+
+async def _video_context(mgr: "JobManager", job: Job, refs: list[dict[str, Any]]) -> str:
+    """Breakdowns of the reference videos, watched in full by the LLM, as context for the brief."""
+    videos = [r for r in refs if r.get("kind") == "video"]
+    if not videos or mgr.analyst is None:
+        return ""
+    mgr.set_progress(job, 0.015, "Watching reference videos")
+    items = []
+    for r in videos:
+        text = await mgr.analyst.ensure(r["upload_id"])
+        if text:
+            items.append((r["name"], r.get("duration_s"), text))
+        else:
+            log.info("job %s: no breakdown for video @%s; the brief uses OpenH3-IR's own frames", job.id, r["name"])
+    return analysis.context_block(items)
 
 
 async def _llm_reachable() -> bool:

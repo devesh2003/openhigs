@@ -116,6 +116,14 @@ The prompt enhancer writes a professional, multi-shot brief by default:
   one shot when an end frame is set). **Writer decides** lets the LLM choose, or pin 1-10 yourself.
 - **Creativity** defaults to *bold*.
 
+**Reference videos are watched in full.** When Enhance is on, the same Qwen3.8 VL model watches each
+reference clip as native video (vLLM video input, 32 sampled frames) and writes a timestamped breakdown:
+shots and cuts, subjects, actions, camera moves in H3's vocabulary, setting and light, readable on-screen
+text and pace. It runs in the background right after a 2-15 s video is uploaded or clipped (about 5 s
+per clip), is cached per asset (`analysis` on the asset), and is handed to the brief writer as context
+under your request, so "recreate @ad shot for shot with my product" keeps the original's timing and
+camera. Brand names are never guessed from small lettering; audio is not analysed.
+
 Add your own style by appending `{id, label, description, notes}` to `styles.json`; keep `notes` as
 habits rather than example shots (no `[Shot N]`, timestamps or quoted lines), under 5,000 characters.
 

@@ -17,6 +17,7 @@ JSON_JOB_COLUMNS = {"params", "extra"}
 UPLOAD_COLUMNS = [
     "id", "kind", "filename", "ext", "mime", "size", "width", "height", "duration_s",
     "has_thumb", "created_at", "is_asset", "name", "source_id", "clip_start", "clip_end",
+    "analysis", "analysis_status", "analysis_version", "analysis_at",
 ]
 # Columns added after the first release; existing databases get them via ALTER TABLE.
 UPLOAD_MIGRATIONS = {
@@ -25,6 +26,10 @@ UPLOAD_MIGRATIONS = {
     "source_id": "TEXT",
     "clip_start": "REAL",
     "clip_end": "REAL",
+    "analysis": "TEXT",
+    "analysis_status": "TEXT",
+    "analysis_version": "TEXT",
+    "analysis_at": "REAL",
 }
 
 SCHEMA = """
