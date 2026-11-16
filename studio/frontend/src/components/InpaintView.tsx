@@ -254,8 +254,10 @@ export function InpaintView({ config, jobs, versions, loading, loadError, onPick
     }
   }
 
-  const btn =
-    'inline-flex h-8 items-center gap-1.5 rounded-lg border border-white/10 bg-white/[0.05] px-2.5 text-[12px] font-medium text-white/80 transition hover:border-white/20 hover:bg-white/10 hover:text-white touch:h-10'
+  const btnBase =
+    'inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-[12px] font-medium transition hover:bg-white/10 touch:h-10'
+  const btn = `${btnBase} border-white/10 bg-white/[0.05] text-white/80 hover:border-white/20 hover:text-white`
+  const btnOn = `${btnBase} border-accent/50 bg-accent/10 text-accent`
 
   return (
     <div className="flex flex-1 flex-col lg:min-h-0 lg:flex-row">
@@ -304,10 +306,10 @@ export function InpaintView({ config, jobs, versions, loading, loadError, onPick
                   )}
                 </div>
                 <div className="flex flex-wrap items-center gap-1.5">
-                  <button type="button" className={cn(btn, !erase && 'border-accent/50 text-accent')} onClick={() => setErase(false)}>
+                  <button type="button" className={!erase ? btnOn : btn} onClick={() => setErase(false)}>
                     <Brush className="size-3.5" /> Paint
                   </button>
-                  <button type="button" className={cn(btn, erase && 'border-accent/50 text-accent')} onClick={() => setErase(true)}>
+                  <button type="button" className={erase ? btnOn : btn} onClick={() => setErase(true)}>
                     <Eraser className="size-3.5" /> Erase
                   </button>
                   <button type="button" className={btn} onClick={clearMask}>
@@ -315,7 +317,7 @@ export function InpaintView({ config, jobs, versions, loading, loadError, onPick
                   </button>
                   <button
                     type="button"
-                    className={cn(btn, ghost && 'border-accent/50 text-accent')}
+                    className={ghost ? btnOn : btn}
                     title="Overlay every frame of the selection so you can paint over the whole movement"
                     onClick={() => setGhost((g) => !g)}
                   >
