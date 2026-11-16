@@ -4,8 +4,8 @@
 
 The local model swaps each explicit span of the scene for a token ([[P1]], ...) and keeps the
 original in a vault, with a neutral stand-in that tells the planner what it needs for blocking and
-continuity. Only text that passes both the keyword scan (app/sensitive.py) and the local model's
-own check is approved for sending (hosted.approve), and hosted.chat refuses anything else. The
+continuity. Only text that passes the local model's own check is approved for sending
+(hosted.approve), and hosted.chat refuses anything else. The
 hosted model plans the sanitized scene, copying the tokens into the shots where they happen, and
 the local model writes the withheld details back into those shots. Timing, framing, movement and
 subjects stay exactly as the hosted model planned them.
@@ -20,7 +20,7 @@ import logging
 import re
 from typing import Any
 
-from .. import config, hosted, sensitive, settings
+from .. import config, hosted, settings
 from . import shots as shotlib
 from .llm import LLMError, hosted_json, hosted_messages, local_json
 
@@ -167,12 +167,8 @@ def cloud_request(red: dict[str, Any], scene: dict[str, Any], subjects: list[dic
 
 
 async def audit(red: dict[str, Any], messages: list[dict[str, Any]]) -> tuple[bool, str]:
-    """Fail closed: the keyword scan over everything that would be sent, then the local model's check
-    of the user message exactly as it would be sent (the system prompt is ours). Any doubt, including
-    an error, is a failure."""
-    found = sensitive.hits(json.dumps(messages, ensure_ascii=False))
-    if found:
-        return False, f"listed terms remain ({', '.join(found[:5])})"
+    """Fail closed: the local model checks the user message exactly as it would be sent (the system
+    prompt is ours). An error counts as a failure."""
     try:
         verdict = await local_json(AUDIT_SYSTEM, messages[-1]["content"], AUDIT_SCHEMA, name="confidential_audit",
                                    max_tokens=300, temperature=0.0)

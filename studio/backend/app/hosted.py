@@ -16,7 +16,7 @@ from typing import Any
 
 import httpx
 
-from . import config, sensitive, settings
+from . import config, settings
 
 log = logging.getLogger("studio.hosted")
 
@@ -64,13 +64,8 @@ def approve(messages: list[dict[str, Any]]) -> None:
 
 
 def _guard(messages: list[dict[str, Any]]) -> None:
-    if not settings.confidential():
-        return
-    text = json.dumps(messages, ensure_ascii=False)
-    found = sensitive.hits(text)
-    if _digest(messages) not in _approved or found:
-        raise HostedBlocked("confidential mode: this request was not cleared by the local audit"
-                            + (f" (listed terms: {', '.join(found[:5])})" if found else ""))
+    if settings.confidential() and _digest(messages) not in _approved:
+        raise HostedBlocked("confidential mode: this request was not cleared by the local audit")
 
 
 async def _post(url: str, body: dict[str, Any], headers: dict[str, str], timeout: float) -> dict[str, Any]:

@@ -10,7 +10,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from app import config, hosted, sensitive, settings  # noqa: E402
+from app import config, hosted, settings  # noqa: E402
 from app.cine import confidential, models  # noqa: E402
 
 SECRET = "she lowers the towel and touches her bare breasts"
@@ -114,7 +114,6 @@ class ConfidentialTest(unittest.TestCase):
             text = json.dumps(body, ensure_ascii=False)
             for v in REDACTED["vault"]:
                 self.assertNotIn(v["original"], text)
-            self.assertEqual(sensitive.hits(text), [])
 
     def test_round_trip_and_field_locks(self):
         h = Harness()
@@ -138,10 +137,17 @@ class ConfidentialTest(unittest.TestCase):
         self.assertIn(SECRET, raw["shots"][-1]["action"])
         self.assertTrue(any("left out" in w for w in rec["warnings"]))
 
+    def test_redaction_is_trusted(self):
+        # whatever the local model leaves in its redaction is sent as is; there is no word list
+        loose = copy.deepcopy(REDACTED)
+        loose["prompt"] = "@maya stands by the window in her robe. [[P1]]"
+        h = Harness(redaction=loose)
+        _, rec = self.run_plan(h)
+        self.assertEqual(rec["outcome"], "cloud")
+        self.assertIn("in her robe", h.sent[0]["messages"][-1]["content"])
+
     def test_audit_fails_closed(self):
-        leaky = copy.deepcopy(REDACTED)
-        leaky["prompt"] = "@maya stands by the window. Then she shows her breasts. [[P1]]"
-        h = Harness(redaction=leaky)
+        h = Harness(audit_explicit=True)
         raw, rec = self.run_plan(h)
         self.assertEqual(rec["outcome"], "local")
         self.assertEqual(h.sent, [])
@@ -194,15 +200,15 @@ class ConfidentialTest(unittest.TestCase):
         self.assertNotIn("[[P", json.dumps(raw))
         self.assertTrue(any("original words" in w for w in rec["warnings"]))
 
-    def test_guard_blocks_unapproved_and_listed(self):
+    def test_guard_blocks_unapproved(self):
         target = settings.remote("planner")
-        clean = [{"role": "user", "content": "plan a walk"}]
+        msgs = [{"role": "user", "content": "plan a walk"}]
         with self.assertRaises(hosted.HostedBlocked):
-            asyncio.run(hosted.chat(target, {"messages": clean}))
-        dirty = [{"role": "user", "content": "a nude scene"}]
-        hosted.approve(dirty)
-        with self.assertRaises(hosted.HostedBlocked):
-            asyncio.run(hosted.chat(target, {"messages": dirty}))
+            asyncio.run(hosted.chat(target, {"messages": msgs}))
+        h = Harness(hosted_answers=[{"ok": 1}])
+        hosted._post = h.post
+        hosted.approve(msgs)
+        self.assertEqual(json.loads(asyncio.run(hosted.chat(target, {"messages": msgs}))), {"ok": 1})
 
     def test_other_features_stay_local(self):
         self.assertIsNone(settings.remote("generate"))
