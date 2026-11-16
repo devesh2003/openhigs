@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import { Brain, ChevronDown, Clapperboard, Cpu, LibraryBig, Lock, Sparkles } from 'lucide-react'
+import { Brain, Brush, ChevronDown, Clapperboard, Cpu, LibraryBig, Lock, Sparkles } from 'lucide-react'
 import { isMock, settingsApi, type Effort, type LlmPatch, type Settings, type ThinkingUse } from '../api'
 import type { HealthState } from '../hooks/useBackend'
 import { cn } from '../lib/utils'
@@ -271,11 +271,12 @@ function StatusPopover({ pills, mock, llm }: { pills: PillInfo[]; mock: boolean;
   )
 }
 
-export type AppView = 'generate' | 'studio'
+export type AppView = 'generate' | 'studio' | 'inpaint'
 
 const VIEWS: Array<{ value: AppView; label: string; icon: typeof Sparkles }> = [
   { value: 'generate', label: 'Generate', icon: Sparkles },
   { value: 'studio', label: 'Studio', icon: Clapperboard },
+  { value: 'inpaint', label: 'Inpaint', icon: Brush },
 ]
 
 function ViewSwitch({ value, onChange }: { value: AppView; onChange: (v: AppView) => void }) {

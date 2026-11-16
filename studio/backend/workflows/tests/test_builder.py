@@ -139,12 +139,15 @@ class DraftRawTests(BuilderTestCase):
         with self.assertRaises(ValueError):
             builder.build_draft(base(start_frame="s.png", images=[{"file": "a.png", "name": "a"}]))
 
+    def test_fast_quality_with_refs_uses_the_ref2v_turbo(self):
+        g, _ = builder.build_draft(base(quality="fast", steps=None, images=[{"file": "a.png", "name": "a"}]))
+        self.assertEqual(g["10"]["inputs"]["lora_name"], builder.TURBO_LORA_REF2VA)
+
     def test_fast_quality_adds_turbo_lora(self):
         g, out = builder.build_draft(base(quality="fast", steps=None))
         self.assertWellFormed(g, out)
         self.assertEqual(g["10"]["class_type"], "LoraLoaderModelOnly")
-        self.assertEqual(g["10"]["inputs"]["lora_name"],
-                         "minimax_h3_ref2v_turbo_4step_v0.1_comfyui_bf16.safetensors")
+        self.assertEqual(g["10"]["inputs"]["lora_name"], builder.TURBO_LORA_FL2VA)
         self.assertEqual(g["10"]["inputs"]["strength_model"], 1.0)
         self.assertEqual(g["10"]["inputs"]["model"], ["1", 0])
         self.assertEqual(g["12"]["inputs"]["model"], ["10", 0])
@@ -426,6 +429,7 @@ class ClipTests(BuilderTestCase):
     def test_turbo_rules(self):
         g = self.build(turbo=True, steps=4)
         self.assertEqual(g["10"]["inputs"]["strength_model"], builder.TURBO_LORA_STRENGTH)
+        self.assertEqual(g["10"]["inputs"]["lora_name"], builder.TURBO_LORA_FL2VA)
         self.assertEqual(g["10"]["inputs"]["model"], ["1", 0])
         self.assertEqual(g["12"]["inputs"]["model"], ["10", 0])
         self.assertEqual(g["14"]["inputs"]["model"], ["10", 0])

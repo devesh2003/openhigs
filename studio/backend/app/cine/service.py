@@ -449,6 +449,8 @@ class CineService:
                 except Exception as e:  # the plan still works from the prompt alone
                     log.warning("motion breakdown of %s failed: %s", video["id"], e)
             who = ", ".join(f"@{p} takes {f}" for p, f in zip(m["performers"], m["figures"])) or "the characters"
+            if m["mode"] == "transfer":
+                who = ", ".join(f"@{p} copies {f}" for p, f in zip(m["performers"], m["figures"])) or "the characters"
             out.append(f"@{h} is a {float(video.get('duration_s') or 0):.1f} s motion video; the scene runs on it 1:1 "
                        f"from 0 s. Performers: {who}.\n" + (f"What it shows:\n{text.strip()}" if text else
                                                              "(no breakdown available; describe the moves the prompt names)"))
@@ -473,6 +475,17 @@ class CineService:
             context = prev[0]["plan"].get("summary", "") if prev else ""
             uploads = {uid: up for s in subjects for uid in s.get("assets") or [] if (up := self.db.get_upload(uid))}
             motion = motion_plan(scene, subjects, uploads)
+            by_handle = {s["handle"]: s for s in subjects}
+            for h, m in motion.items():
+                dur = max((float(uploads[a].get("duration_s") or 0) for a in by_handle[h].get("assets") or []
+                           if uploads.get(a, {}).get("kind") == "video"), default=0.0)
+                if dur and float(scene["durationS"]) > dur + 0.5:
+                    warnings.append(f"@{h} is {dur:.1f} s but the scene is {float(scene['durationS']):.1f} s: past "
+                                    f"{dur:.1f} s the performers have no recorded moves and later clips reuse the "
+                                    f"clip's end. Set the scene to {dur:.1f} s for one continuous performance.")
+                if not m["performers"]:
+                    warnings.append(f"@{h} is mentioned but no character is said to perform it; write "
+                                    f"\"@name and @name do @{h}\".")
             try:
                 motion_notes = await self._motion_notes(motion, subjects, uploads) if method == "llm" else ""
                 result = await shotlib.plan_scene(scene, look, subjects, audio, method, context, continuous,

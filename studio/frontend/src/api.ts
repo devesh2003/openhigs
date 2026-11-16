@@ -58,6 +58,8 @@ export interface Config {
 export interface LoraOption {
   id: string // file name, as ComfyUI lists it
   label: string
+  /** What the LoRA was trained for and how to get the most from it, when known. */
+  note?: string
 }
 
 export interface ClipRange {
@@ -141,6 +143,12 @@ export interface GenerateRequest {
   end_frame: string | null
   lora?: string | null
   lora_strength?: number
+  /** Set on jobs made in the Inpaint tab (their params carry the source clip and settings below). */
+  mode?: 'inpaint'
+  source?: { upload_id: string; start_s: number; end_s: number }
+  strength?: number
+  keep_outside?: boolean
+  keep_audio?: boolean
 }
 
 export interface UpscaleEntry {
@@ -174,6 +182,8 @@ export interface Job {
   finished_at: string | null
   elapsed_s: number | null
   upscales: UpscaleEntry[]
+  /** What each reference was used as (picked by the user, or read from the prompt when left on Auto). */
+  ref_roles?: Array<{ name: string; role: RefRole | ''; replaces: string }>
   /** `"studio"` for cinematic studio takes (and their masters); absent for generator jobs. */
   scope?: string
   clip_id?: string
@@ -483,6 +493,30 @@ export interface Settings {
   options: { models: LlmModelOption[]; efforts: Effort[] }
 }
 export type LlmPatch = { model?: string; effort?: Effort; confidential?: boolean; thinking?: Partial<Record<ThinkingUse, boolean>> }
+
+export interface InpaintRequest {
+  video: string
+  start_s: number
+  end_s: number
+  /** PNG data URL the size of the source frame: opaque strokes mark what to replace. */
+  mask: string
+  prompt: string
+  references: ReferenceParam[]
+  quality: QualityId
+  strength: number
+  keep_outside: boolean
+  keep_audio: boolean
+  seed?: number | null
+  lora?: string | null
+  lora_strength?: number
+}
+
+export const inpaintApi = {
+  create: async (req: InpaintRequest) =>
+    (await request<{ jobs: Job[] }>('/api/inpaint', { method: 'POST', body: JSON.stringify(req) })).jobs,
+  /** Queue the same job again with a new seed (inpaints keep their painted mask). */
+  again: async (id: string) => (await request<{ jobs: Job[] }>(`/api/jobs/${encodeURIComponent(id)}/again`, { method: 'POST' })).jobs,
+}
 
 export const settingsApi = {
   get: () => request<Settings>('/api/settings'),

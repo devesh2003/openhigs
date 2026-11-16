@@ -39,6 +39,10 @@ REF_ROLES = {
 SWAP_ROLES = ("placed_subject", "replacement_subject")
 
 TURBO_LORA_STRENGTH = 1.0
+# Few-step LoRAs: the reference model's own turbo for ref2va, HyperFlow (built for text and first/last
+# frame jobs) for fl2va; the ref2v turbo on the frames model rendered softer in the overnight A/B.
+TURBO_LORA_REF2VA = "minimax_h3_ref2v_turbo_4step_v0.1_comfyui_bf16.safetensors"
+TURBO_LORA_FL2VA = "minimax_h3_hyperflow_8step_v1.0_comfyui_pruned_bf16.safetensors"
 BRIEF_SEED_MAX = 0xFFFFFFFFFFFFFF      # OpenH3IRCompile.seed max
 NOISE_SEED_MAX = 0xFFFFFFFFFFFFFFFF    # RandomNoise.noise_seed max
 
@@ -213,12 +217,93 @@ def build_clip(p: dict) -> tuple[dict, dict]:
     g[_D_SAMPLER]["inputs"]["latent_image"] = [cond, 1]
     if turbo:
         g[_D_LORA]["inputs"]["strength_model"] = TURBO_LORA_STRENGTH
+        g[_D_LORA]["inputs"]["lora_name"] = TURBO_LORA_FL2VA
     else:
         _bypass(g, _D_LORA, [_RAW_UNET, 0])
     g[_D_SCHED]["inputs"]["steps"] = steps
     g[_D_NOISE]["inputs"]["noise_seed"] = _noise_seed(p)
     g[_D_SAVE]["inputs"]["filename_prefix"] = _output_prefix(p)
     _add_style_loras(g, p)
+    return g, {"video": _D_SAVE, "brief": _D_BRIEF}
+
+
+INPAINT_PATCH = "minimax_h3_fun_controlnet_union_2.0_pruned_int8_convrot.safetensors"
+# build_inpaint nodes: source clip, painted mask (+ grown copy for the control net, blurred copy for
+# the composite), the control-net patch and the composite back over the source.
+_IN_SRC, _IN_MASK, _IN_GROW, _IN_PATCH, _IN_APPLY = "50", "51", "52", "53", "54"
+_IN_MIMG, _IN_BLUR, _IN_SOFT, _IN_COMP = "55", "56", "57", "58"
+
+
+def build_inpaint(p: dict) -> tuple[dict, dict]:
+    """Regenerate the painted region of a clip (draft_raw.json + MiniMax H3 Fun ControlNet inpainting).
+
+    `video` is the source clip already cut and scaled to width x height with exactly `frames` frames;
+    `mask` an image of the same size, white where the video is replaced. With reference pictures the
+    reference model renders (they fill the region as <Picture N>), otherwise the frames model. `keep`
+    composites the result back over the source through a softened mask, so nothing outside the region
+    moves; `keep_audio` keeps the source soundtrack instead of H3's.
+    """
+    video, mask, prompt = _require_str(p, "video"), _require_str(p, "mask"), _require_str(p, "prompt")
+    frames = int(p.get("frames") or 0)
+    if frames < 5 or frames % 17 != 5:
+        raise ValueError(f"frames must be on the 17k+5 grid, got {p.get('frames')!r}")
+    width, height = _draft_size(p)
+    refs = _refs(p)
+    if refs["videos"] or refs["audios"]:
+        raise ValueError("inpainting takes reference pictures only")
+    strength = float(p.get("strength", 1.0))
+    if not 0.0 < strength <= 2.0:
+        raise ValueError(f"strength must be in (0, 2], got {strength}")
+
+    g = _template("draft_raw.json")
+    tags = _h3_tags(refs)
+    g[_RAW_PROMPT]["inputs"]["value"] = _raw_prompt(prompt, tags)
+    if refs["images"]:
+        cond = _RAW_REF2VA
+        g[_RAW_UNET]["inputs"]["unet_name"] = DIT_REF2VA
+        for nid in (_RAW_I2V, _RAW_START, _RAW_END):
+            del g[nid]
+        _add_ref_loaders(g, refs)
+    else:
+        cond = _RAW_I2V
+        g[_RAW_UNET]["inputs"]["unet_name"] = DIT_FL2VA
+        for nid in (_RAW_REF2VA, _RAW_START, _RAW_END):
+            del g[nid]
+    c = g[cond]["inputs"]
+    c["width"], c["height"], c["length"] = width, height, frames
+    g[_D_GUIDER]["inputs"]["conditioning"] = [cond, 0]
+    g[_D_SAMPLER]["inputs"]["latent_image"] = [cond, 1]
+
+    g[_IN_SRC] = {"class_type": "VHS_LoadVideo", "_meta": {"title": "Source clip"},
+                  "inputs": {"video": video, "force_rate": FPS, "custom_width": 0, "custom_height": 0,
+                             "frame_load_cap": frames, "skip_first_frames": 0, "select_every_nth": 1,
+                             "format": "None"}}
+    g[_IN_MASK] = {"class_type": "LoadImageMask", "_meta": {"title": "Painted mask"},
+                   "inputs": {"image": mask, "channel": "red"}}
+    g[_IN_GROW] = {"class_type": "GrowMask", "_meta": {"title": "Mask margin"},
+                   "inputs": {"mask": [_IN_MASK, 0], "expand": int(p.get("grow", 8)), "tapered_corners": True}}
+    g[_IN_PATCH] = {"class_type": "ModelPatchLoader", "_meta": {"title": "Fun ControlNet Union"},
+                    "inputs": {"name": p.get("patch") or INPAINT_PATCH}}
+    _patch_render(g, {**p, "loras": p.get("loras") or []}, model_source=[_RAW_UNET, 0], seed=_noise_seed(p))
+    g[_IN_APPLY] = {"class_type": "MiniMaxH3FunControlNetApply", "_meta": {"title": "Inpaint control"},
+                    "inputs": {"model": g[_D_GUIDER]["inputs"]["model"], "model_patch": [_IN_PATCH, 0],
+                               "vae": [_RAW_VAE, 0], "strength": strength, "start_percent": 0.0,
+                               "end_percent": 1.0, "mask": [_IN_GROW, 0], "source_video": [_IN_SRC, 0]}}
+    g[_D_GUIDER]["inputs"]["model"] = [_IN_APPLY, 0]
+    g[_D_SCHED]["inputs"]["model"] = [_IN_APPLY, 0]
+
+    images = ["16", 0]
+    if p.get("keep", True):
+        g[_IN_MIMG] = {"class_type": "MaskToImage", "inputs": {"mask": [_IN_GROW, 0]}}
+        g[_IN_BLUR] = {"class_type": "ImageBlur", "inputs": {"image": [_IN_MIMG, 0], "blur_radius": 6, "sigma": 3.0}}
+        g[_IN_SOFT] = {"class_type": "ImageToMask", "inputs": {"image": [_IN_BLUR, 0], "channel": "red"}}
+        g[_IN_COMP] = {"class_type": "ImageCompositeMasked", "_meta": {"title": "Back over the source"},
+                       "inputs": {"destination": [_IN_SRC, 0], "source": ["16", 0], "x": 0, "y": 0,
+                                  "resize_source": False, "mask": [_IN_SOFT, 0]}}
+        images = [_IN_COMP, 0]
+    g[_D_SAVE]["inputs"]["images"] = images
+    if p.get("keep_audio"):
+        g[_D_SAVE]["inputs"]["audio"] = [_IN_SRC, 2]
     return g, {"video": _D_SAVE, "brief": _D_BRIEF}
 
 
@@ -393,6 +478,7 @@ def _patch_render(g: dict, p: dict, model_source: list, seed: int) -> None:
         raise ValueError(f"steps must be >= 1, got {steps}")
     if quality == "fast":
         g[_D_LORA]["inputs"]["strength_model"] = TURBO_LORA_STRENGTH
+        g[_D_LORA]["inputs"]["lora_name"] = TURBO_LORA_REF2VA if any(_refs(p).values()) else TURBO_LORA_FL2VA
     else:
         _bypass(g, _D_LORA, model_source)
     g[_D_SCHED]["inputs"]["steps"] = steps

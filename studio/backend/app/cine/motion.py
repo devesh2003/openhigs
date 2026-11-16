@@ -6,7 +6,8 @@ clip has to carry that video and say what it is for; how H3 is told is the subje
   swap      (default) the video is the clip being edited (`edit_source`) and each performer takes the
             place of one figure in it (`replacement_subject`), so its motion, timing and camera carry
             over exactly while the people change;
-  transfer  the video is an ordinary reference and the brief says the performers copy its moves;
+  transfer  the video is an ordinary reference and the brief says the performers copy its moves
+            (measured: H3 redraws the clip's own people instead, so the UI no longer offers it);
   camera    only its camera movement and cutting rhythm are used (`structure`).
 
 Each clip of a longer scene gets the stretch of the motion video that matches its own time range.

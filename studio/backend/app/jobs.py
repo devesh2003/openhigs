@@ -377,6 +377,8 @@ class JobManager:
                  "progress": round(c.progress, 4), "video_url": c.video_url}
                 for c in self.children(job)
             ] if job.kind in ("draft", "clip") else [],
+            "ref_roles": [{"name": r["name"], "role": r.get("role") or "", "replaces": r.get("replaces") or ""}
+                          for r in (job.extra or {}).get("refs") or [] if r.get("role")] if job.kind == "draft" else [],
             **self._studio_fields(job),
         }
 
@@ -454,6 +456,15 @@ class JobManager:
             log.info("queued draft %s take %d/%d seed=%d %dx%d %d frames", job.id, i + 1, req["takes"],
                      seed, job.width, job.height, job.frames)
         return jobs
+
+    def again(self, src: Job) -> Job:
+        """A copy of a draft with a new seed: same params, references, roles and (for inpaints) mask."""
+        extra = {k: v for k, v in (src.extra or {}).items() if k not in ("prompt_id", "roles_by")}
+        job = Job(id=new_id("j"), kind="draft", params=dict(src.params), seed=random.randint(0, 2**31 - 1),
+                  width=src.width, height=src.height, frames=src.frames, duration_s=src.duration_s,
+                  resolution=src.resolution, extra={**extra, "take": 1, "takes": 1})
+        self._enqueue(job)
+        return job
 
     def create_upscale(self, parent: Job, resolution: str) -> Job:
         if resolution not in config.UPSCALE_RESOLUTIONS:

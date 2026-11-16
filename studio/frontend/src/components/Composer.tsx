@@ -320,6 +320,9 @@ export function LoraPicker({
           className="mt-2.5 w-full accent-[var(--color-accent)] touch:h-8"
         />
       )}
+      {value && loras.find((l) => l.id === value)?.note && (
+        <p className="mt-1.5 text-[11px] leading-snug text-white/40">{loras.find((l) => l.id === value)!.note}</p>
+      )}
     </div>
   )
 }

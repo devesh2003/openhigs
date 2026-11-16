@@ -184,6 +184,10 @@ async def upload_ref(mgr: "JobManager", upload_id: str, ext: str) -> str:
 async def run_draft(mgr: "JobManager", job: Job) -> None:
     load_builder()  # fail fast before uploading anything
     p, x = job.params, job.extra
+    if x.get("inpaint"):
+        from . import inpaint
+        await inpaint.run(mgr, job)
+        return
     refs = x.get("refs", [])
     breakdowns: dict[str, str] = {}
     if roles.needs_inference(refs):

@@ -544,6 +544,22 @@ class GenerateRequest(BaseModel):
     lora_strength: float = loras.DEFAULT_STRENGTH
 
 
+class InpaintRequest(BaseModel):
+    video: str                       # upload id of the source clip
+    start_s: float = 0
+    end_s: float | None = None
+    mask: str                        # PNG data URL painted over the source frame, opaque/white = replace
+    prompt: str = ""
+    references: list[Reference] = Field(default_factory=list)
+    quality: str = "standard"
+    strength: float = 1.0
+    keep_outside: bool = True
+    keep_audio: bool = True
+    seed: int | None = None
+    lora: str | None = None
+    lora_strength: float = loras.DEFAULT_STRENGTH
+
+
 class UpscaleRequest(BaseModel):
     resolution: str = "2k"
 
@@ -567,6 +583,30 @@ async def generate(req: GenerateRequest):
         raise HTTPException(400, str(e))
     jobs = state.jobs.create_drafts(data, resolved)
     return {"jobs": [state.jobs.to_api(j) for j in jobs]}
+
+
+@app.post("/api/inpaint")
+async def inpaint_job(req: InpaintRequest):
+    from . import inpaint
+    data = req.model_dump()
+    problem = await loras.check(data.get("lora"), data.get("lora_strength"))
+    if problem:
+        raise HTTPException(400, problem)
+    try:
+        job = inpaint.create(state.jobs, inpaint.prepare(data, state.db))
+    except ValidationError as e:
+        raise HTTPException(400, str(e))
+    return {"jobs": [state.jobs.to_api(job)]}
+
+
+@app.post("/api/jobs/{job_id}/again")
+async def again(job_id: str):
+    """The same draft or inpaint once more with a new seed."""
+    src = _get_job(job_id)
+    if src.kind != "draft":
+        raise HTTPException(400, "Only generations can be run again.")
+    job = state.jobs.again(src)
+    return {"jobs": [state.jobs.to_api(job)]}
 
 
 @app.get("/api/jobs")

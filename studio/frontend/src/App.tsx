@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { api, isMock, lookupUpload, type Asset, type Job, type Resolution, type Upload, type UpscaleResolution } from './api'
+import { api, inpaintApi, isMock, lookupUpload, type Asset, type Job, type Resolution, type Upload, type UpscaleResolution } from './api'
 import type { PickAssets } from './cine/LibraryPanel'
 import { StudioView } from './cine/StudioView'
 import { AssetLibrary, type LibraryRequest } from './components/AssetLibrary'
 import { Clipper, type ClipTarget } from './components/Clipper'
 import { Composer } from './components/Composer'
 import { Gallery } from './components/Gallery'
+import { InpaintView } from './components/InpaintView'
 import { JobModal } from './components/JobModal'
 import { useToast } from './components/Toast'
 import { TopBar, type AppView } from './components/TopBar'
@@ -19,9 +20,10 @@ const errMsg = (e: unknown, fallback: string) => (e instanceof Error && e.messag
 
 let clipCounter = 0
 
-const viewFromHash = (): AppView => (window.location.hash === '#studio' ? 'studio' : 'generate')
+const viewFromHash = (): AppView =>
+  window.location.hash === '#studio' ? 'studio' : window.location.hash === '#inpaint' ? 'inpaint' : 'generate'
 
-/** Active workspace, mirrored in the URL hash (`#studio`). */
+/** Active workspace, mirrored in the URL hash (`#studio`, `#inpaint`). */
 function useView() {
   const [view, setViewState] = useState<AppView>(viewFromHash)
   useEffect(() => {
@@ -36,7 +38,7 @@ function useView() {
   const setView = useCallback((v: AppView) => {
     if (v === viewFromHash()) return
     const { pathname, search } = window.location
-    window.history.pushState(null, '', v === 'studio' ? `${pathname}${search}#studio` : `${pathname}${search}`)
+    window.history.pushState(null, '', v === 'generate' ? `${pathname}${search}` : `${pathname}${search}#${v}`)
     setViewState(v)
   }, [])
   return [view, setView] as const
@@ -46,8 +48,11 @@ export default function App() {
   const notify = useToast()
   const [view, setView] = useView()
   const [studioMounted, setStudioMounted] = useState(view === 'studio')
+  const [inpaintMounted, setInpaintMounted] = useState(view === 'inpaint')
+  const [inpaintReuse, setInpaintReuse] = useState<{ job: Job; nonce: number } | null>(null)
   useEffect(() => {
     if (view === 'studio') setStudioMounted(true)
+    if (view === 'inpaint') setInpaintMounted(true)
   }, [view])
   const { config } = useConfig()
   const health = useHealth(10000)
@@ -119,7 +124,7 @@ export default function App() {
   const onRetry = useCallback(
     async (job: Job) => {
       try {
-        const created = await api.generate({ ...job.params, takes: 1 })
+        const created = job.params.mode === 'inpaint' ? await inpaintApi.again(job.id) : await api.generate({ ...job.params, takes: 1 })
         created.forEach(ingest)
         notify('Retry queued', 'success')
       } catch (e) {
@@ -132,13 +137,19 @@ export default function App() {
   const { loadParams, patch } = composer
   const onReuse = useCallback(
     (job: Job) => {
+      if (job.params.mode === 'inpaint') {
+        setInpaintReuse({ job, nonce: Date.now() })
+        setView('inpaint')
+        return
+      }
+      setView('generate')
       loadParams(job.params, job.seed)
       notify('Settings loaded into the composer', 'success')
       asideRef.current?.scrollTo({ top: 0, behavior: 'smooth' })
       if (window.innerWidth < 1024) window.scrollTo({ top: 0, behavior: 'smooth' })
       setTimeout(() => document.getElementById('prompt')?.focus({ preventScroll: true }), 250)
     },
-    [loadParams, notify],
+    [loadParams, notify, setView],
   )
 
   const onUpscale = useCallback(
@@ -259,10 +270,13 @@ export default function App() {
     [composerState.references],
   )
 
-  const doneJobs = useMemo(() => jobs.filter((j) => j.status === 'done'), [jobs])
+  const generateJobs = useMemo(() => jobs.filter((j) => j.params.mode !== 'inpaint'), [jobs])
+  const inpaintJobs = useMemo(() => jobs.filter((j) => j.params.mode === 'inpaint'), [jobs])
+  const viewJobs = view === 'inpaint' ? inpaintJobs : generateJobs
+  const doneJobs = useMemo(() => viewJobs.filter((j) => j.status === 'done'), [viewJobs])
   const openIdx = openId ? doneJobs.findIndex((j) => j.id === openId) : -1
   const openJob = openIdx >= 0 ? doneJobs[openIdx] : null
-  const activeCount = jobs.filter((j) => j.status === 'queued' || j.status === 'running').length
+  const activeCount = generateJobs.filter((j) => j.status === 'queued' || j.status === 'running').length
 
   return (
     <div className="flex min-h-dvh flex-col pb-(--footer-h) lg:h-dvh lg:min-h-0">
@@ -281,7 +295,30 @@ export default function App() {
         </div>
       )}
 
-      <div className={cn('flex flex-1 flex-col lg:min-h-0 lg:flex-row', view === 'studio' && 'hidden')}>
+      {inpaintMounted && (
+        <div className={cn('flex flex-1 flex-col lg:min-h-0', view !== 'inpaint' && 'hidden')}>
+          <InpaintView
+            config={config}
+            jobs={inpaintJobs}
+            versions={versions}
+            loading={loading}
+            loadError={loadError}
+            onPickAssets={onStudioPick}
+            notify={notify}
+            ingest={ingest}
+            reuse={inpaintReuse}
+            onOpen={onOpen}
+            onCancel={onCancel}
+            onDelete={onDelete}
+            onRetry={onRetry}
+            onReuse={onReuse}
+            onUpscale={onUpscale}
+            onVersion={onVersion}
+          />
+        </div>
+      )}
+
+      <div className={cn('flex flex-1 flex-col lg:min-h-0 lg:flex-row', view !== 'generate' && 'hidden')}>
         <aside
           ref={asideRef}
           className="scroll-thin w-full shrink-0 border-b border-white/[0.06] bg-panel lg:w-[400px] lg:overflow-y-auto lg:border-r lg:border-b-0"
@@ -299,16 +336,16 @@ export default function App() {
         </aside>
 
         <main className="scroll-thin min-w-0 flex-1 px-4 pt-5 pb-10 sm:px-6 lg:overflow-y-auto" aria-label="Generations">
-          {jobs.length > 0 && (
+          {generateJobs.length > 0 && (
             <div className="mb-5 flex items-baseline gap-3">
               <h1 className="text-[15px] font-semibold tracking-tight text-white/90">Generations</h1>
               <span className="text-[12px] text-white/35 tabular-nums">
-                {jobs.length} total{activeCount > 0 && <span className="text-accent/80"> · {activeCount} rendering</span>}
+                {generateJobs.length} total{activeCount > 0 && <span className="text-accent/80"> · {activeCount} rendering</span>}
               </span>
             </div>
           )}
           <Gallery
-            jobs={jobs}
+            jobs={generateJobs}
             config={config}
             versions={versions}
             loading={loading}

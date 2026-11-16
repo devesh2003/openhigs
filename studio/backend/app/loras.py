@@ -14,6 +14,13 @@ SYSTEM_PREFIX = "minimax_h3_"
 STRENGTH_RANGE = (0.0, 2.0)
 DEFAULT_STRENGTH = 1.0
 _cache: tuple[float, list[dict[str, Any]]] | None = None
+# What the author published for LoRAs installed here (shown under the picker).
+NOTES = {
+    "HMNSFW-Extreme-Realism.safetensors": (
+        "Motion LoRA trained on H3's frames model (renders without references): strength 0.6-1.0, euler/beta, "
+        "about 18-20 steps, long flowing prose. It changes explicit motion and realism; a plain scene changes "
+        "little. Clips with references use the other model, where it applies weakly."),
+}
 
 
 def label(name: str) -> str:
@@ -35,7 +42,8 @@ async def available() -> list[dict[str, Any]]:
     except (httpx.HTTPError, ValueError):
         names = _cache[1] if _cache else []
         return names
-    out = [{"id": n, "label": label(n)} for n in names if isinstance(n, str) and not n.startswith(SYSTEM_PREFIX)]
+    out = [{"id": n, "label": label(n), **({"note": NOTES[n]} if n in NOTES else {})}
+           for n in names if isinstance(n, str) and not n.startswith(SYSTEM_PREFIX)]
     _cache = (time.monotonic(), out)
     return out
 

@@ -16,6 +16,22 @@ interface Props extends Omit<JobHandlers, 'onOpen' | 'onCancel' | 'onRetry'> {
   onNext?: () => void
 }
 
+const ROLE_WORDS: Record<string, string> = {
+  subject: 'in the video',
+  environment: 'the setting',
+  style: 'style only',
+  placed_subject: 'added into the edited clip',
+  replacement_subject: 'swapped into the edited clip',
+  structure: 'camera movement only',
+  edit_source: 'the clip being edited (its motion and timing are kept)',
+  continuation_source: 'continued from',
+  bgm: 'soundtrack',
+  music_style: 'music style',
+  beat_reference: 'beat to cut to',
+  sfx: 'sound effect',
+  voice_timbre: 'voice',
+}
+
 function CopyButton({ text, label }: { text: string; label: string }) {
   const [copied, setCopied] = useState(false)
   return (
@@ -276,7 +292,7 @@ export function JobModal({ job, config, version, onClose, onPrev, onNext, onDele
               <p className="rounded-xl border border-white/[0.06] bg-white/[0.02] px-3.5 py-3 text-[13px] leading-relaxed whitespace-pre-wrap text-white/80">
                 {job.params.prompt}
               </p>
-              {(job.params.references?.length ?? 0) > 0 && (
+              {(job.params.references?.length ?? 0) > 0 && !job.ref_roles?.length && (
                 <div className="mt-2 flex flex-wrap gap-1.5">
                   {job.params.references.map((r) => (
                     <span key={r.upload_id} className="rounded-md bg-accent/10 px-1.5 py-0.5 text-[11px] font-medium text-accent/90">
@@ -284,6 +300,19 @@ export function JobModal({ job, config, version, onClose, onPrev, onNext, onDele
                     </span>
                   ))}
                 </div>
+              )}
+              {!!job.ref_roles?.length && (
+                <ul className="mt-2 space-y-1 text-[11.5px] text-white/55">
+                  {job.ref_roles.map((r) => (
+                    <li key={r.name} className="flex flex-wrap items-baseline gap-1.5">
+                      <span className="rounded-md bg-accent/10 px-1.5 py-0.5 font-medium text-accent/90">@{r.name}</span>
+                      <span>
+                        {ROLE_WORDS[r.role] ?? r.role}
+                        {r.replaces && <span className="text-white/40"> · replaces {r.replaces}</span>}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
               )}
             </section>
 

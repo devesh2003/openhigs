@@ -156,9 +156,9 @@ function SubjectCard({ subject, studio, onPickAssets }: { subject: Subject; stud
                 ariaLabel="How the motion is used"
                 value={subject.motionMode ?? 'swap'}
                 options={[
-                  { value: 'swap', label: 'Swap the characters into the video (best motion)' },
-                  { value: 'transfer', label: 'Copy the moves into a new shot' },
+                  { value: 'swap', label: 'Swap the characters into the video' },
                   { value: 'camera', label: 'Copy only the camera movement' },
+                  ...(subject.motionMode === 'transfer' ? [{ value: 'transfer', label: 'Copy the moves (unreliable)' }] : []),
                 ]}
                 onChange={(v) => update({ motionMode: v as Subject['motionMode'] })}
               />
