@@ -45,7 +45,14 @@
 /* Touch devices without hover: reveal hover-only controls, enlarge tap targets. */
 @custom-variant touch (@media (hover: none));
 /* Phones (and landscape phones): modals become full-screen sheets. */
-@custom-variant sheet (@media (max-width: 639.98px), (max-height: 520px) and (pointer: coarse));
+@custom-variant sheet {
+  @media (max-width: 639.98px) {
+    @slot;
+  }
+  @media (max-height: 520px) and (pointer: coarse) {
+    @slot;
+  }
+}
 
 @layer base {
   :root {
