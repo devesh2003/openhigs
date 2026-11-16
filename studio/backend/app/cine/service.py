@@ -702,6 +702,10 @@ class CineService:
                     continue
                 r["performers"], r["motionMode"] = m["performers"], m["mode"]
                 r["figures"] = m["figures"]
+                if m["mode"] == "swap" and tier == "draft":
+                    warnings.append("Draft tier swap: the moves and outfits carry over, but faces are small at "
+                                    "draft size and can stay the original dancers'. Render at the native tier for "
+                                    "faces that match the characters.")
                 dur = float((ctx["uploads"].get(r["upload_id"]) or {}).get("duration_s") or 0)
                 if kind == "scene" and dur:
                     r["trim"], note = motion_slice(dur, clip["startS"] - lead / FPS, render / FPS)
