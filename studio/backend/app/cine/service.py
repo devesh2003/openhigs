@@ -798,8 +798,11 @@ class CineService:
                 raise StudioError(f"Reference {r['upload_id']} is missing; recompile the scene.")
             refs.append({"upload_id": up["id"], "ext": up["ext"], "kind": up["kind"], "name": r.get("subject") or up["id"]})
         guides = []
+        if src_take is not None:
+            # cut from the take's own frames: it may predate the source clip's latest compile
+            keep_start, keep_end, _ = self._take_keep(src_clip, src_take)
         for g in clip.get("guides") or []:
-            start = (src_clip["keepEnd"] - g["frames"]) if g["kind"] == "tail" else src_clip["keepStart"]
+            start = (keep_end - g["frames"]) if g["kind"] == "tail" else keep_start
             guides.append({**g, "take_id": src_take.id, "src_start": max(0, int(start))})
         label = f"S{scene['idx'] + 1} clip {clip['idx'] + 1}" if clip["kind"] == "scene" else f"{clip['kind']} of {clip['anchor']}"
         # Take numbers only grow: counting the takes left after a delete would hand out a number again.
