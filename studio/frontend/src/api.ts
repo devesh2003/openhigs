@@ -149,6 +149,7 @@ export interface GenerateRequest {
   strength?: number
   keep_outside?: boolean
   keep_audio?: boolean
+  follow_motion?: boolean
 }
 
 export interface UpscaleEntry {
@@ -506,6 +507,8 @@ export interface InpaintRequest {
   strength: number
   keep_outside: boolean
   keep_audio: boolean
+  /** The new subject keeps the movement of what it replaces. */
+  follow_motion: boolean
   seed?: number | null
   lora?: string | null
   lora_strength?: number

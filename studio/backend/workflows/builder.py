@@ -231,7 +231,7 @@ INPAINT_PATCH = "minimax_h3_fun_controlnet_union_2.0_pruned_int8_convrot.safeten
 # build_inpaint nodes: source clip, painted mask (+ grown copy for the control net, blurred copy for
 # the composite), the control-net patch and the composite back over the source.
 _IN_SRC, _IN_MASK, _IN_GROW, _IN_PATCH, _IN_APPLY = "50", "51", "52", "53", "54"
-_IN_MIMG, _IN_BLUR, _IN_SOFT, _IN_COMP = "55", "56", "57", "58"
+_IN_MIMG, _IN_BLUR, _IN_SOFT, _IN_COMP, _IN_EDGES = "55", "56", "57", "58", "59"
 
 
 def build_inpaint(p: dict) -> tuple[dict, dict]:
@@ -291,6 +291,11 @@ def build_inpaint(p: dict) -> tuple[dict, dict]:
                                "end_percent": 1.0, "mask": [_IN_GROW, 0], "source_video": [_IN_SRC, 0]}}
     g[_D_GUIDER]["inputs"]["model"] = [_IN_APPLY, 0]
     g[_D_SCHED]["inputs"]["model"] = [_IN_APPLY, 0]
+    if p.get("follow_motion"):
+        # edges of the source as the control video: the new subject keeps the old one's pose and timing
+        g[_IN_EDGES] = {"class_type": "Canny", "_meta": {"title": "Source movement (edges)"},
+                        "inputs": {"image": [_IN_SRC, 0], "low_threshold": 0.3, "high_threshold": 0.6}}
+        g[_IN_APPLY]["inputs"]["control_video"] = [_IN_EDGES, 0]
 
     images = ["16", 0]
     if p.get("keep", True):
@@ -443,7 +448,8 @@ def _build_draft_raw(p: dict) -> tuple[dict, dict]:
 
     g = _template("draft_raw.json")
     tags = _h3_tags(refs)
-    g[_RAW_PROMPT]["inputs"]["value"] = _edit_preamble(refs, tags) + _raw_prompt(_require_str(p, "prompt"), tags)
+    raw = _raw_prompt(_require_str(p, "prompt"), tags)
+    g[_RAW_PROMPT]["inputs"]["value"] = _edit_brief(refs, raw) or raw
 
     if any(refs.values()):
         cond = _RAW_REF2VA
@@ -669,28 +675,51 @@ def _ir_intent(prompt: str, label_of: dict[str, str]) -> str:
     return "".join(out)
 
 
-def _edit_preamble(refs: dict, tags: dict[str, str]) -> str:
-    """H3's video-editing wording (h3ir.render) for a raw prompt with a clip to edit: what the
-    clip keeps and which picture takes whose place. Empty when nothing is being edited."""
+def _edit_brief(refs: dict, prompt: str) -> str:
+    """A raw prompt with a clip to edit, laid out the way OpenH3-IR writes an edit (h3ir.render):
+    each picture a subject that takes the place of a named figure of the clip, the figure itself
+    defined only to be removed, and the clip's framing, camera, setting, action and timing kept.
+    Free-form edit sentences changed the setting and swapped only the first person; this layout is
+    what renders both swaps. Empty when nothing is being edited."""
     clip = next((f"<Video {k + 1}>" for k, r in enumerate(refs["videos"]) if r["role"] == "edit_source"), None)
     if not clip:
         return ""
-    lines = [f"[video editing] The target video is an edited version of {clip}."]
-    changes = []
-    for i, r in enumerate(refs["images"]):
-        pic = f"<Picture {i + 1}>"
-        if r["role"] == "replacement_subject":
-            who = r["replaces"] or "the person"
-            lines.append(f"The person in {pic} takes the place of {who} in {clip}, keeping that figure's "
-                         f"position in frame, actions and timing, with the face, hair, body and outfit of {pic}.")
-            changes.append(f"{pic} replaces {who}")
-        elif r["role"] == "placed_subject":
-            lines.append(f"The subject in {pic} is placed into {clip}, which is otherwise unchanged.")
-            changes.append(f"{pic} is added")
-    what = ", ".join(changes) or "the edit is applied"
-    lines.append(f"The original framing, camera movement, lighting, setting, action and timing of {clip} "
-                 f"are maintained while {what}.")
-    return " ".join(lines) + "\n\n"
+    swaps = [(f"<Picture {i + 1}>", r) for i, r in enumerate(refs["images"]) if r["role"] in SWAP_ROLES]
+    others = [f"<Picture {i + 1}>" for i, r in enumerate(refs["images"]) if r["role"] not in SWAP_ROLES]
+    n_in = len(swaps)
+    defs, retention, changes = [], [], []
+    for k, (pic, r) in enumerate(swaps):
+        me = f"<Subject {k + 1}>"
+        if r["role"] == "placed_subject":
+            defs.append(f"{me} is the subject in {pic}. {me} is placed into {clip} in the target video, which is "
+                        "otherwise unchanged.")
+            changes.append(f"{me} is placed into the scene")
+        else:
+            gone = f"<Subject {n_in + 1 + sum(1 for _, x in swaps[:k] if x['role'] == 'replacement_subject')}>"
+            defs.append(f"{me} is the person in {pic}. {me} takes the place of {gone} in {clip}, keeping that "
+                        "figure's position in frame, actions and timing.")
+            changes.append(f"{me} takes the place of {gone}")
+        retention.append(f"{me} (appears in [Shot 1]): fully_preserved - the face, hair, skin tone, build and outfit "
+                         f"of the person in {pic} are retained.")
+    for k, (pic, r) in enumerate(x for x in swaps if x[1]["role"] == "replacement_subject"):
+        gone, me = f"<Subject {n_in + 1 + k}>", f"<Subject {swaps.index((pic, r)) + 1}>"
+        who = r["replaces"] or "the person"
+        defs.append(f"{gone} is {who} in {clip}, the figure {me} replaces. {gone} does NOT appear in the target "
+                    f"video: only its position in frame, its actions and its timing carry over to {me}.")
+        retention.append(f"{gone} (appears in [Shot 1]): attribute_transfer - {me} takes over the position in "
+                         f"frame, the actions and the timing of {who}, whose own appearance is not retained.")
+    defs += [f"{p} is a reference for the target video." for p in others]
+    defs.append(f"{clip} is the source video for the target video edit.")
+    for k, (pic, _) in enumerate(swaps):
+        prompt = re.sub(rf"{re.escape(pic)}(?!\d)", f"<Subject {k + 1}>", prompt)
+    what = " and ".join(changes) or "the edit is applied"
+    retention.append(f"{clip} (source video editing): fully_preserved - the original framing, camera movement, "
+                     f"lighting, setting, action and timing are maintained while {what}.")
+    return (f"subject_definitions:\n" + "\n".join(defs) +
+            f"\n\nsummary:\n[reference generation + video editing] The target video is an edited version of {clip}. "
+            f"{prompt.strip()}\n\nretention_analysis:\n" + "\n".join(retention) +
+            f"\n\ndetailed_description:\n[Shot 1] The camera repeats the original camera movement and framing of "
+            f"{clip}. {prompt.strip()}")
 
 
 def _raw_prompt(prompt: str, tags: dict[str, str]) -> str:

@@ -555,6 +555,7 @@ class InpaintRequest(BaseModel):
     strength: float = 1.0
     keep_outside: bool = True
     keep_audio: bool = True
+    follow_motion: bool = False      # the new subject keeps the old one's movement (edges of the source)
     seed: int | None = None
     lora: str | None = None
     lora_strength: float = loras.DEFAULT_STRENGTH

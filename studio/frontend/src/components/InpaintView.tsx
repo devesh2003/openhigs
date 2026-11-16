@@ -120,6 +120,7 @@ export function InpaintView({ config, jobs, versions, loading, loadError, onPick
   const [strength, setStrength] = useState(1)
   const [keepOutside, setKeepOutside] = useState(true)
   const [keepAudio, setKeepAudio] = useState(true)
+  const [followMotion, setFollowMotion] = useState(true)
   const [lora, setLora] = useState<string | null>(null)
   const [loraStrength, setLoraStrength] = useState(1)
   const [brush, setBrush] = useState(48)
@@ -188,6 +189,7 @@ export function InpaintView({ config, jobs, versions, loading, loadError, onPick
     setStrength(p.strength ?? 1)
     setKeepOutside(p.keep_outside ?? true)
     setKeepAudio(p.keep_audio ?? true)
+    setFollowMotion(p.follow_motion ?? true)
     setRefs(
       (p.references ?? [])
         .map((r) => ({ asset: lookupUpload(r.upload_id) as Asset | null, name: r.name }))
@@ -239,6 +241,7 @@ export function InpaintView({ config, jobs, versions, loading, loadError, onPick
         strength,
         keep_outside: keepOutside,
         keep_audio: keepAudio,
+        follow_motion: followMotion,
         lora,
         lora_strength: loraStrength,
       })
@@ -426,6 +429,13 @@ export function InpaintView({ config, jobs, versions, loading, loadError, onPick
             <div>
               <Label hint={strength.toFixed(2)}>Hold to the source</Label>
               <input type="range" min={0.3} max={1.5} step={0.05} value={strength} onChange={(e) => setStrength(Number(e.target.value))} className="w-full accent-[var(--color-accent)]" aria-label="Control strength" />
+            </div>
+            <div className="flex items-center justify-between gap-3 text-[12.5px] text-white/70">
+              <span>
+                Follow the original movement
+                <span className="block text-[11px] text-white/35">The new subject moves like the one it replaces</span>
+              </span>
+              <Switch checked={followMotion} onChange={setFollowMotion} label="Follow the original movement" />
             </div>
             <div className="flex items-center justify-between text-[12.5px] text-white/70">
               Keep everything outside the paint exactly

@@ -93,7 +93,8 @@ def prepare(req: dict[str, Any], db: "Database") -> dict[str, Any]:
               "references": [{"upload_id": r["upload_id"], "name": r["name"]} for r in refs],
               "source": {"upload_id": src["id"], "start_s": round(start, 3), "end_s": round(end, 3)},
               "lora": req.get("lora"), "lora_strength": req.get("lora_strength") or 1.0, "strength": strength,
-              "keep_outside": bool(req.get("keep_outside", True)), "keep_audio": bool(req.get("keep_audio", True))}
+              "keep_outside": bool(req.get("keep_outside", True)), "keep_audio": bool(req.get("keep_audio", True)),
+              "follow_motion": bool(req.get("follow_motion", False))}
     extra = {"inpaint": {"source": src["id"], "ext": src["ext"], "start_s": start, "frames": frames,
                          "mask": mask_id, "has_audio": None},
              "refs": refs, "aspect": aspect, "width": width, "height": height, "frames": frames,
@@ -167,6 +168,7 @@ async def run(mgr: "JobManager", job: Job) -> None:
             "images": images, "quality": p.get("quality") or "standard", "steps": x["steps"], "seed": job.seed,
             "strength": float(p.get("strength") or 1.0), "keep": bool(p.get("keep_outside", True)),
             "keep_audio": bool(p.get("keep_audio", True)) and bool(info["has_audio"]),
+            "follow_motion": bool(p.get("follow_motion")),
             "loras": [{"name": p["lora"], "strength": float(p.get("lora_strength") or 1.0)}] if p.get("lora") else [],
             "output_prefix": f"h3studio/{job.id}"}
     api_prompt, outputs = await call_builder("build_inpaint", spec)
