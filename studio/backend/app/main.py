@@ -521,6 +521,8 @@ async def create_clip(req: ClipRequest):
 class Reference(BaseModel):
     upload_id: str
     name: str | None = None
+    role: str | None = None          # jobs.REF_ROLES; None = inferred from the prompt
+    replaces: str | None = None      # replacement_subject only: who in the edited clip it replaces
 
 
 class GenerateRequest(BaseModel):

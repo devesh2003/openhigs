@@ -126,6 +126,10 @@ export interface Subject {
   voice: string | null // audio upload id (timbre only)
   pinned: boolean // always routed into every clip
   tags: string[]
+  /** motion subjects: how "@a and @b do @motion" is rendered (swap people into the clip, copy its moves, camera only) */
+  motionMode?: 'swap' | 'transfer' | 'camera'
+  /** motion subjects: who in the video each performer replaces, in order ("the woman on the left, the man on the right") */
+  motionWho?: string
   assetInfo: Asset[] // resolved uploads, same order as assets (missing ones dropped)
   voiceInfo: Asset | null
 }

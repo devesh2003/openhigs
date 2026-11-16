@@ -21,6 +21,8 @@ from .models import (CONTINUITY, DEFAULT_AUDIO, DEFAULT_CONFIG, DEFAULT_LOOK, DI
                      MASTER_TARGETS, POLICIES, QUALITIES, QUALITY_STEPS, SEAMS, SUBJECT_KINDS, TIERS, ASPECTS, ConfigError, clean_handle,
                      deep_merge, is_continuous, new_project, new_scene, new_subject, prune_overrides, resolve_audio,
                      resolve_config, resolve_look, sampling_plan, validate_config)
+from .motion import MODES as MOTION_MODES
+from .motion import motion_plan, motion_slice
 from .router import route
 from .sheets import sheet_maker
 from .store import CineStore, NotFound
@@ -243,6 +245,12 @@ class CineService:
         for key in ("descriptor", "details"):
             if body.get(key) is not None:
                 s[key] = str(body[key]).strip()[:600]
+        if body.get("motionMode") is not None:
+            if body["motionMode"] not in MOTION_MODES:
+                raise StudioError(f"motionMode must be one of {MOTION_MODES}")
+            s["motionMode"] = body["motionMode"]
+        if body.get("motionWho") is not None:
+            s["motionWho"] = str(body["motionWho"]).strip()[:300]
         if body.get("assets") is not None:
             ids = []
             for uid in body["assets"]:
@@ -424,6 +432,28 @@ class CineService:
 
     # ------------------------------------------------------------ plan
 
+    async def _motion_notes(self, motion: dict[str, Any], subjects: list[dict[str, Any]],
+                            uploads: dict[str, dict[str, Any]]) -> str:
+        """What each performed motion video shows, timestamped, so the shots describe those moves."""
+        analyst = getattr(self.jobs, "analyst", None)
+        by_handle = {s["handle"]: s for s in subjects}
+        out = []
+        for h, m in motion.items():
+            video = next((uploads[a] for a in by_handle[h].get("assets") or [] if (uploads.get(a) or {}).get("kind") == "video"), None)
+            if not video:
+                continue
+            text = None
+            if analyst is not None:
+                try:
+                    text = await analyst.ensure(video["id"])
+                except Exception as e:  # the plan still works from the prompt alone
+                    log.warning("motion breakdown of %s failed: %s", video["id"], e)
+            who = ", ".join(f"@{p} takes {f}" for p, f in zip(m["performers"], m["figures"])) or "the characters"
+            out.append(f"@{h} is a {float(video.get('duration_s') or 0):.1f} s motion video; the scene runs on it 1:1 "
+                       f"from 0 s. Performers: {who}.\n" + (f"What it shows:\n{text.strip()}" if text else
+                                                             "(no breakdown available; describe the moves the prompt names)"))
+        return "\n\n".join(out)
+
     async def plan(self, sid: str, method: str = "llm", force: bool = False) -> dict[str, Any]:
         async with self.lock(sid):
             scene = self.store.scene(sid)
@@ -441,8 +471,12 @@ class CineService:
                 return self.scene_api(scene, project)
             prev = [s for s in self.store.scenes(project["id"]) if s["idx"] == scene["idx"] - 1 and s.get("plan")]
             context = prev[0]["plan"].get("summary", "") if prev else ""
+            uploads = {uid: up for s in subjects for uid in s.get("assets") or [] if (up := self.db.get_upload(uid))}
+            motion = motion_plan(scene, subjects, uploads)
             try:
-                result = await shotlib.plan_scene(scene, look, subjects, audio, method, context, continuous)
+                motion_notes = await self._motion_notes(motion, subjects, uploads) if method == "llm" else ""
+                result = await shotlib.plan_scene(scene, look, subjects, audio, method, context, continuous,
+                                                  motion=motion, motion_notes=motion_notes)
             except (shotlib.PlanError, LLMError) as e:
                 raise StudioError(str(e)) from e
             scene = self.store.scene(sid)
@@ -617,10 +651,25 @@ class CineService:
             render = int(clip["renderFrames"])
             span_frames = render - lead
             keep_start, keep_end = (lead, render) if kind == "sequel" else (0, render - lead)
+        motion = motion_plan(scene, ctx["subjects"], ctx["uploads"])
         if refs is None:
             refs, router_log = route(clip_shots=local, scene_shots=scene["shots"], subjects=ctx["subjects"],
                                      uploads=ctx["uploads"], previous=previous_refs,
-                                     retention_overrides=clip.get("retention") or {}, make_sheet=self.make_sheet)
+                                     retention_overrides=clip.get("retention") or {}, make_sheet=self.make_sheet,
+                                     motions=list(motion), performers=[h for m in motion.values() for h in m["performers"]])
+            for r in refs:
+                m = motion.get(r.get("subject") or "")
+                if not m or r["kind"] != "video":
+                    continue
+                r["performers"], r["motionMode"] = m["performers"], m["mode"]
+                r["figures"] = m["figures"]
+                dur = float((ctx["uploads"].get(r["upload_id"]) or {}).get("duration_s") or 0)
+                if kind == "scene" and dur:
+                    r["trim"], note = motion_slice(dur, clip["startS"] - lead / FPS, render / FPS)
+                    router_log.append(f"@{r['subject']}: this clip follows {r['trim'][0]:.2f}-{r['trim'][1]:.2f} s "
+                                      "of the motion video.")
+                    if note:
+                        warnings.append(note)
         else:
             refs = [{k: v for k, v in r.items() if k not in ("thumb_url", "url", "label")} for r in refs]
             for r in refs:
@@ -649,7 +698,8 @@ class CineService:
         brief_text = clip["brief"] if clip.get("briefCustom") else compiled["text"]
         lora = ccfg.get("lora") or {}
         loras = [{"name": lora["name"], "strength": float(lora.get("strength", 1.0))}] if lora.get("name") else []
-        sig = _sig(brief_text, compiled["mode"], [r["upload_id"] for r in refs], render, width, height, steps,
+        sig = _sig(brief_text, compiled["mode"], [r["upload_id"] + (f"@{r['trim']}" if r.get("trim") else "") for r in refs],
+                   render, width, height, steps,
                    turbo, guides, *([loras] if loras else []))
         clip.update({
             "kind": kind, "shots": local, "renderFrames": render, "leadFrames": lead, "keepStart": keep_start,
@@ -796,7 +846,8 @@ class CineService:
             up = self.db.get_upload(r["upload_id"])
             if not up:
                 raise StudioError(f"Reference {r['upload_id']} is missing; recompile the scene.")
-            refs.append({"upload_id": up["id"], "ext": up["ext"], "kind": up["kind"], "name": r.get("subject") or up["id"]})
+            refs.append({"upload_id": up["id"], "ext": up["ext"], "kind": up["kind"], "name": r.get("subject") or up["id"],
+                         **({"trim": r["trim"]} if r.get("trim") else {})})
         guides = []
         if src_take is not None:
             # cut from the take's own frames: it may predate the source clip's latest compile

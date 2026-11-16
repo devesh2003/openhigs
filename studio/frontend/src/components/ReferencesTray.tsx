@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { AlertTriangle, Film, LibraryBig, Scissors, Upload as UploadIcon, X } from 'lucide-react'
-import type { Config } from '../api'
+import type { Config, RefRole } from '../api'
 import type { RefItem } from '../hooks/useComposer'
 import {
   CLIP_MAX_S,
@@ -90,6 +90,68 @@ function NameField({ value, onCommit, label }: { value: string; onCommit: (v: st
   )
 }
 
+const ROLE_OPTIONS: Record<RefItem['kind'], Array<{ id: RefRole | ''; label: string; hint: string }>> = {
+  image: [
+    { id: '', label: 'Auto', hint: 'Read from your prompt when the video is made' },
+    { id: 'subject', label: 'In the video', hint: 'This person or thing appears in the new video' },
+    { id: 'replacement_subject', label: 'Replaces someone', hint: 'Takes the place of a person in the clip being edited' },
+    { id: 'placed_subject', label: 'Added to the clip', hint: 'Put into the clip being edited, next to who is there' },
+    { id: 'environment', label: 'Setting', hint: 'The place the video happens in' },
+    { id: 'style', label: 'Style only', hint: 'Copy the look, colours and medium, not the contents' },
+  ],
+  video: [
+    { id: '', label: 'Auto', hint: 'Read from your prompt when the video is made' },
+    { id: 'edit_source', label: 'Edit this clip', hint: 'Keep its motion, timing and camera; swap people or change things in it' },
+    { id: 'subject', label: 'Copy what is in it', hint: 'Its people, products or place appear in a new video' },
+    { id: 'structure', label: 'Copy camera only', hint: 'Copy how it is shot and cut, nothing in it' },
+    { id: 'continuation_source', label: 'Continue it', hint: 'The new video picks up where this clip ends' },
+  ],
+  audio: [
+    { id: '', label: 'Auto', hint: 'Play it as the soundtrack' },
+    { id: 'bgm', label: 'Play it', hint: 'Use this track as the soundtrack' },
+    { id: 'music_style', label: 'Match its style', hint: 'A new score in the style of this track' },
+    { id: 'beat_reference', label: 'Cut to its beat', hint: 'Time the cuts to this track' },
+    { id: 'sfx', label: 'Sound effect', hint: 'Use it as a sound effect' },
+    { id: 'voice_timbre', label: 'Voice to match', hint: 'Speak in this voice' },
+  ],
+}
+
+function RoleField({ item, onRole }: { item: RefItem; onRole: (role: RefRole | null, replaces?: string) => void }) {
+  const options = ROLE_OPTIONS[item.kind]
+  const current = options.find((o) => o.id === (item.role ?? '')) ?? options[0]
+  return (
+    <div className="space-y-1">
+      <select
+        value={item.role ?? ''}
+        title={current.hint}
+        aria-label={`What @${item.name} is for`}
+        onChange={(e) => onRole((e.target.value || null) as RefRole | null)}
+        className={cn(
+          'h-6 w-full min-w-0 cursor-pointer rounded-md border border-white/[0.08] bg-white/[0.03] px-1 text-[11px] outline-none transition hover:border-white/20 focus-visible:border-accent/60 touch:h-8',
+          item.role ? 'text-white/80' : 'text-white/45',
+        )}
+      >
+        {options.map((o) => (
+          <option key={o.id} value={o.id} className="bg-neutral-900 text-white">
+            {o.label}
+          </option>
+        ))}
+      </select>
+      {item.role === 'replacement_subject' && (
+        <input
+          defaultValue={item.replaces ?? ''}
+          placeholder="who? e.g. the man on the left"
+          aria-label={`Who @${item.name} replaces`}
+          maxLength={120}
+          onBlur={(e) => onRole('replacement_subject', e.target.value)}
+          onKeyDown={(e) => e.key === 'Enter' && e.currentTarget.blur()}
+          className="h-6 w-full min-w-0 rounded-md border border-white/[0.08] bg-white/[0.03] px-1.5 text-[11px] text-white/80 outline-none placeholder:text-white/30 focus-visible:border-accent/60 touch:h-8"
+        />
+      )}
+    </div>
+  )
+}
+
 export function RefThumb({ item, className }: { item: RefItem; className?: string }) {
   const clipped = !!item.upload?.clip
   if (item.kind === 'audio') {
@@ -142,6 +204,7 @@ interface Props {
   onChoose: () => void
   onRemove: (key: string) => void
   onRename: (key: string, name: string) => void
+  onRole: (key: string, role: RefRole | null, replaces?: string) => void
   onClip: (item: RefItem) => void
 }
 
@@ -164,7 +227,7 @@ function mediaWarnings(items: RefItem[]): string[] {
   return out
 }
 
-export function ReferencesTray({ items, config, onAdd, onChoose, onRemove, onRename, onClip }: Props) {
+export function ReferencesTray({ items, config, onAdd, onChoose, onRemove, onRename, onRole, onClip }: Props) {
   const inputRef = useRef<HTMLInputElement>(null)
   const [dragging, setDragging] = useState(false)
   const depth = useRef(0)
@@ -291,6 +354,7 @@ export function ReferencesTray({ items, config, onAdd, onChoose, onRemove, onRen
                   </button>
                 </div>
                 <NameField value={item.name} label={`Reference name for ${item.filename}`} onCommit={(v) => onRename(item.key, v)} />
+                <RoleField item={item} onRole={(role, replaces) => onRole(item.key, role, replaces)} />
               </div>
             )
           })}

@@ -139,9 +139,39 @@ function SubjectCard({ subject, studio, onPickAssets }: { subject: Subject; stud
                 ))}
               </div>
             ) : (
-              <p className="text-[11px] text-white/30 max-lg:text-[12px]">No references. Add 1-4 images from different angles.</p>
+              <p className="text-[11px] text-white/30 max-lg:text-[12px]">
+                {subject.kind === 'motion'
+                  ? 'No video yet. Add the clip whose movement your characters should perform.'
+                  : 'No references. Add 1-4 images from different angles.'}
+              </p>
             )}
           </div>
+
+          {subject.kind === 'motion' && (
+            <div className="space-y-1.5">
+              <div className="text-[10.5px] text-white/35 max-lg:text-[12px]">
+                Write “@a and @b do @{subject.handle}” in a scene and they perform this video.
+              </div>
+              <Select
+                ariaLabel="How the motion is used"
+                value={subject.motionMode ?? 'swap'}
+                options={[
+                  { value: 'swap', label: 'Swap the characters into the video (best motion)' },
+                  { value: 'transfer', label: 'Copy the moves into a new shot' },
+                  { value: 'camera', label: 'Copy only the camera movement' },
+                ]}
+                onChange={(v) => update({ motionMode: v as Subject['motionMode'] })}
+              />
+              {(subject.motionMode ?? 'swap') === 'swap' && (
+                <TextField
+                  ariaLabel="Who each character replaces"
+                  placeholder="Who each replaces, in order: the woman on the left, the man on the right"
+                  value={subject.motionWho ?? ''}
+                  onCommit={(v) => update({ motionWho: v })}
+                />
+              )}
+            </div>
+          )}
 
           {subject.kind === 'character' && (
             <div>

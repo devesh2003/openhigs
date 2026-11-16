@@ -23,6 +23,12 @@ log = logging.getLogger("studio.jobs")
 
 TERMINAL = ("done", "error", "cancelled")
 PROGRESS_INTERVAL = 0.25  # max ~4 progress pushes per second per job
+# What each attached file is for (OpenH3-IR tray roles); empty = inferred from the prompt at render time.
+REF_ROLES = {
+    "image": ("subject", "environment", "style", "placed_subject", "replacement_subject"),
+    "video": ("subject", "structure", "edit_source", "continuation_source"),
+    "audio": ("bgm", "music_style", "beat_reference", "sfx", "voice_timbre"),
+}
 
 
 class JobError(Exception):
@@ -152,9 +158,17 @@ def prepare_generate(req: dict[str, Any], db: Database) -> dict[str, Any]:
         while name.lower() in used_names:
             name, n = f"{base}_{n}", n + 1
         used_names.add(name.lower())
+        role = (ref.get("role") or "").strip()
+        allowed = REF_ROLES[up["kind"]]
+        if role and role not in allowed:
+            raise ValidationError(f"Reference '@{name}' can't be used as '{role}' (a {up['kind']} is one of: "
+                                  f"{', '.join(allowed)}).")
         refs.append({"upload_id": uid, "name": name, "kind": up["kind"], "ext": up["ext"],
                      "width": up["width"], "height": up["height"], "duration_s": up["duration_s"],
-                     "filename": up["filename"]})
+                     "filename": up["filename"], "role": role,
+                     "replaces": (ref.get("replaces") or "").strip()[:120] if role == "replacement_subject" else ""})
+    if sum(1 for r in refs if r["role"] == "edit_source") > 1:
+        raise ValidationError("Only one video can be the clip being edited.")
 
     counts = {k: sum(1 for r in refs if r["kind"] == k) for k in ("image", "video", "audio")}
     for kind, key in (("image", "images"), ("video", "videos"), ("audio", "audios")):

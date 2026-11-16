@@ -99,9 +99,28 @@ export interface ClipRequest {
   name?: string
 }
 
+/** What an attached file is for (OpenH3-IR tray roles). Unset = read from the prompt at render time. */
+export type RefRole =
+  | 'subject'
+  | 'environment'
+  | 'style'
+  | 'placed_subject'
+  | 'replacement_subject'
+  | 'structure'
+  | 'edit_source'
+  | 'continuation_source'
+  | 'bgm'
+  | 'music_style'
+  | 'beat_reference'
+  | 'sfx'
+  | 'voice_timbre'
+
 export interface ReferenceParam {
   upload_id: string
   name: string
+  role?: RefRole | null
+  /** replacement_subject only: who in the edited clip this one takes over from. */
+  replaces?: string | null
 }
 
 export interface GenerateRequest {

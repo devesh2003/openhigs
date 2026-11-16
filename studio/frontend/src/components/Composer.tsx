@@ -26,7 +26,7 @@ interface Props {
 const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1)
 
 export function Composer({ config, composer, health, submitting, onGenerate, onChooseAssets, onClipRef }: Props) {
-  const { state, patch, addFiles, removeRef, renameRef, setKeyframe, rollSeed } = composer
+  const { state, patch, addFiles, removeRef, renameRef, setRefRole, setKeyframe, rollSeed } = composer
   const styles = styleOptions(config)
   const style = resolveStyle(state.style, config)
   const uploading =
@@ -111,6 +111,7 @@ export function Composer({ config, composer, health, submitting, onGenerate, onC
             onChoose={() => onChooseAssets('references')}
             onRemove={removeRef}
             onRename={renameRef}
+            onRole={setRefRole}
             onClip={onClipRef}
           />
         </section>

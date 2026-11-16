@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Any, Awaitable, Callable
 
 import httpx
 
-from . import analysis, config, media, settings
+from . import analysis, config, media, roles, settings
 from .comfy import ComfyError, ComfyInterrupted, extract_text, find_video_outputs
 from .jobs import Job, JobError
 
@@ -184,11 +184,28 @@ async def upload_ref(mgr: "JobManager", upload_id: str, ext: str) -> str:
 async def run_draft(mgr: "JobManager", job: Job) -> None:
     load_builder()  # fail fast before uploading anything
     p, x = job.params, job.extra
-    mgr.set_progress(job, 0.01, "Uploading references")
+    refs = x.get("refs", [])
+    breakdowns: dict[str, str] = {}
+    if roles.needs_inference(refs):
+        breakdowns = await _breakdowns(mgr, job, refs)
+        mgr.set_progress(job, 0.018, "Reading what each file is for")
+        refs, how = await roles.infer(p.get("prompt", ""), refs, breakdowns)
+        x["refs"], x["roles_by"] = refs, how
+        mgr.update(job, extra=x)
+        log.info("job %s: roles %s (%s)", job.id,
+                 ", ".join(f"@{r['name']}={r['role']}" + (f"[{r['replaces']}]" if r.get("replaces") else "") for r in refs), how)
+    edit = next((r for r in refs if r.get("role") == "edit_source" and r.get("duration_s")), None)
+    if edit:
+        # an edit is the clip itself, so the render runs as long as the clip does
+        frames = _frames_within(float(edit["duration_s"]))
+        if frames != job.frames:
+            mgr.update(job, frames=frames, duration_s=round(frames / config.FPS, 4))
+    mgr.set_progress(job, 0.02, "Uploading references")
     lists: dict[str, list[dict[str, str]]] = {"image": [], "video": [], "audio": []}
-    for ref in x.get("refs", []):
+    for ref in refs:
         name = await upload_ref(mgr, ref["upload_id"], ref["ext"])
-        lists[ref["kind"]].append({"file": name, "name": ref["name"]})
+        lists[ref["kind"]].append({"file": name, "name": ref["name"], "role": ref.get("role") or "",
+                                   "replaces": ref.get("replaces") or ""})
     start_frame = await upload_ref(mgr, x["start_frame"], x["start_frame_ext"]) if x.get("start_frame") else None
     end_frame = await upload_ref(mgr, x["end_frame"], x["end_frame_ext"]) if x.get("end_frame") else None
 
@@ -217,7 +234,7 @@ async def run_draft(mgr: "JobManager", job: Job) -> None:
         mgr.set_progress(job, 0.02, "Prompt enhancer offline, using raw prompt")
     else:
         if spec["enhance"]:
-            spec["prompt"] += await _video_context(mgr, job, x.get("refs", []))
+            spec["prompt"] += await _video_context(mgr, job, refs, breakdowns)
         mgr.set_progress(job, 0.02, "Building workflow")
     api_prompt, outputs = await call_builder("build_draft", spec)
     tracker = ComfyTracker(mgr, job, api_prompt, outputs)
@@ -260,13 +277,40 @@ async def prepare_guides(mgr: "JobManager", job: Job) -> list[dict[str, Any]]:
     return out
 
 
+async def _upload_slice(mgr: "JobManager", job: Job, ref: dict[str, Any], i: int) -> str:
+    """The stretch of a motion video this clip follows, conformed to 24 fps, uploaded to ComfyUI."""
+    src = config.UPLOADS_DIR / f"{ref['upload_id']}.{ref['ext']}"
+    if not src.exists():
+        raise JobError(f"uploaded file {ref['upload_id']} is missing on disk")
+    start, end = (float(t) for t in ref["trim"])
+    dst = config.WORK_DIR / job.id / f"motion_{i}.mp4"
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    # no larger than the clip's own canvas: reference tokens ride through every sampling step
+    fit = (f"scale='min(iw,{job.width})':'min(ih,{job.height})':force_original_aspect_ratio=decrease,"
+           "scale=trunc(iw/2)*2:trunc(ih/2)*2")
+    proc = await asyncio.create_subprocess_exec(
+        "ffmpeg", "-v", "error", "-y", "-ss", f"{start:.3f}", "-t", f"{end - start:.3f}", "-i", str(src),
+        "-vf", f"fps={config.FPS},{fit}", "-c:v", "libx264", "-crf", "16", "-pix_fmt", "yuv420p", "-an", str(dst),
+        stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE)
+    _, err = await proc.communicate()
+    if proc.returncode != 0 or not dst.exists():
+        raise JobError(f"could not cut the motion video: {err.decode(errors='replace')[-300:]}")
+    try:
+        return await mgr.comfy.upload_input(dst, f"h3s_{job.id}_m{i}.mp4")
+    except ComfyError as e:
+        raise JobError(str(e)) from e
+
+
 async def run_clip(mgr: "JobManager", job: Job) -> None:
     load_builder()
     x = job.extra
     mgr.set_progress(job, 0.01, "Uploading references")
     lists: dict[str, list[dict[str, Any]]] = {"image": [], "video": [], "audio": []}
-    for ref in x.get("refs", []):
-        name = await upload_ref(mgr, ref["upload_id"], ref["ext"])
+    for i, ref in enumerate(x.get("refs", [])):
+        if ref.get("trim") and ref["kind"] == "video":
+            name = await _upload_slice(mgr, job, ref, i)
+        else:
+            name = await upload_ref(mgr, ref["upload_id"], ref["ext"])
         lists[ref["kind"]].append({"file": name, "audio": False})
     guides = []
     for i, g in enumerate(await prepare_guides(mgr, job)):
@@ -326,15 +370,36 @@ async def comfy_upscale_window(mgr: "JobManager", job: Job, parent: Job, i: int,
         raise JobError(str(e)) from e
 
 
-async def _video_context(mgr: "JobManager", job: Job, refs: list[dict[str, Any]]) -> str:
+def _frames_within(seconds: float) -> int:
+    """The longest legal frame count that fits inside `seconds`."""
+    fits = [f for f in config.LEGAL_FRAMES if f / config.FPS <= seconds + 1e-6]
+    return fits[-1] if fits else config.LEGAL_FRAMES[0]
+
+
+async def _breakdowns(mgr: "JobManager", job: Job, refs: list[dict[str, Any]]) -> dict[str, str]:
+    """upload id -> the LLM's timestamped breakdown of each reference video (cached per upload)."""
+    videos = [r for r in refs if r.get("kind") == "video"]
+    if not videos or mgr.analyst is None:
+        return {}
+    mgr.set_progress(job, 0.015, "Watching reference videos")
+    out = {}
+    for r in videos:
+        text = await mgr.analyst.ensure(r["upload_id"])
+        if text:
+            out[r["upload_id"]] = text
+    return out
+
+
+async def _video_context(mgr: "JobManager", job: Job, refs: list[dict[str, Any]],
+                         known: dict[str, str] | None = None) -> str:
     """Breakdowns of the reference videos, watched in full by the LLM, as context for the brief."""
     videos = [r for r in refs if r.get("kind") == "video"]
     if not videos or mgr.analyst is None:
         return ""
-    mgr.set_progress(job, 0.015, "Watching reference videos")
+    texts = known if known else await _breakdowns(mgr, job, refs)
     items = []
     for r in videos:
-        text = await mgr.analyst.ensure(r["upload_id"])
+        text = texts.get(r["upload_id"])
         if text:
             items.append((r["name"], r.get("duration_s"), text))
         else:

@@ -30,6 +30,13 @@ QUALITY_STEPS = {"fast": 8, "standard": 20, "high": 28}
 MAX_SHOTS = 10
 MAX_REFS = {"images": 9, "videos": 3, "audios": 3}
 MAX_TRAY_FILES = 12
+# OpenH3-IR tray roles per kind (ComfyUI-OpenH3-IR tray.py); the first is what an unset role means.
+REF_ROLES = {
+    "images": ("subject", "environment", "style", "placed_subject", "replacement_subject", "storyboard"),
+    "videos": ("subject", "structure", "edit_source", "continuation_source"),
+    "audios": ("bgm", "music_style", "beat_reference", "sfx", "voice_timbre"),
+}
+SWAP_ROLES = ("placed_subject", "replacement_subject")
 
 TURBO_LORA_STRENGTH = 1.0
 BRIEF_SEED_MAX = 0xFFFFFFFFFFFFFF      # OpenH3IRCompile.seed max
@@ -349,7 +356,7 @@ def _build_draft_raw(p: dict) -> tuple[dict, dict]:
 
     g = _template("draft_raw.json")
     tags = _h3_tags(refs)
-    g[_RAW_PROMPT]["inputs"]["value"] = _raw_prompt(_require_str(p, "prompt"), tags)
+    g[_RAW_PROMPT]["inputs"]["value"] = _edit_preamble(refs, tags) + _raw_prompt(_require_str(p, "prompt"), tags)
 
     if any(refs.values()):
         cond = _RAW_REF2VA
@@ -436,13 +443,36 @@ def _refs(p: dict) -> dict:
                 raise ValueError(f"{kind}[{n - 1}] has no file")
             name = str(ref.get("name") or "").strip()
             label = _unique_label(_label(name) or f"{default_prefix[kind]}{n}", taken)
+            role = str(ref.get("role") or "").strip()
+            if role and role not in REF_ROLES[kind]:
+                raise ValueError(f"{kind}[{n - 1}].role must be one of {list(REF_ROLES[kind])}, got {role!r}")
+            replaces = str(ref.get("replaces") or "").strip() if role == "replacement_subject" else ""
             items.append({"file": file, "name": name, "label": label,
                           "audio": kind == "videos" and bool(ref.get("audio") or ref.get("has_audio")),
-                          "role": str(ref.get("role") or "").strip(), "note": str(ref.get("note") or "").strip()})
+                          "role": role, "replaces": replaces, "note": str(ref.get("note") or "").strip()})
         if len(items) > MAX_REFS[kind]:
             raise ValueError(f"H3 takes at most {MAX_REFS[kind]} {kind}, got {len(items)}")
         out[kind] = items
+    edits = [r for r in out["videos"] if r["role"] == "edit_source"]
+    if len(edits) > 1:
+        raise ValueError("only one video can be the clip being edited")
+    if not edits:
+        # a swap role means nothing without a clip to edit; read it as an ordinary reference
+        for r in out["images"]:
+            if r["role"] in SWAP_ROLES:
+                r["role"], r["replaces"] = "subject", ""
+    swaps = [r for r in out["images"] if r["role"] == "replacement_subject"]
+    if len(swaps) > 1:
+        # OpenH3-IR refuses two replacements that do not say whom they replace
+        for i, r in enumerate(swaps):
+            r["replaces"] = r["replaces"] or _ordinal_figure(i, len(swaps))
     return out
+
+
+def _ordinal_figure(i: int, n: int) -> str:
+    if n == 2:
+        return ("the person on the left", "the person on the right")[i]
+    return f"the {('first', 'second', 'third', 'fourth', 'fifth')[min(i, 4)]} person from the left"
 
 
 def _label(name: str) -> str:
@@ -480,6 +510,8 @@ def _tray(refs: dict, start, end) -> tuple[list[dict], dict[str, str]]:
             slot = {"kind": kinds[kind], "label": ref["label"], "file": ref["file"]}
             if ref["role"]:
                 slot["role"] = ref["role"]
+            if ref.get("replaces"):
+                slot["replaces"] = ref["replaces"]
             if ref["note"]:
                 slot["note"] = ref["note"]
             slot["soundtrack"] = "paired" if ref["audio"] else "off"
@@ -547,6 +579,30 @@ def _ir_intent(prompt: str, label_of: dict[str, str]) -> str:
         else:
             out.append(_replace_mentions(value, label_of, lambda name: name))
     return "".join(out)
+
+
+def _edit_preamble(refs: dict, tags: dict[str, str]) -> str:
+    """H3's video-editing wording (h3ir.render) for a raw prompt with a clip to edit: what the
+    clip keeps and which picture takes whose place. Empty when nothing is being edited."""
+    clip = next((f"<Video {k + 1}>" for k, r in enumerate(refs["videos"]) if r["role"] == "edit_source"), None)
+    if not clip:
+        return ""
+    lines = [f"[video editing] The target video is an edited version of {clip}."]
+    changes = []
+    for i, r in enumerate(refs["images"]):
+        pic = f"<Picture {i + 1}>"
+        if r["role"] == "replacement_subject":
+            who = r["replaces"] or "the person"
+            lines.append(f"The person in {pic} takes the place of {who} in {clip}, keeping that figure's "
+                         f"position in frame, actions and timing, with the face, hair, body and outfit of {pic}.")
+            changes.append(f"{pic} replaces {who}")
+        elif r["role"] == "placed_subject":
+            lines.append(f"The subject in {pic} is placed into {clip}, which is otherwise unchanged.")
+            changes.append(f"{pic} is added")
+    what = ", ".join(changes) or "the edit is applied"
+    lines.append(f"The original framing, camera movement, lighting, setting, action and timing of {clip} "
+                 f"are maintained while {what}.")
+    return " ".join(lines) + "\n\n"
 
 
 def _raw_prompt(prompt: str, tags: dict[str, str]) -> str:

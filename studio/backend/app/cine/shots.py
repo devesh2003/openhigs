@@ -171,7 +171,23 @@ def _user_prompt(scene: dict[str, Any], look: dict[str, Any], subjects: list[dic
     if director:
         parts.append(f"Director's taste (follow it where the scene leaves room):\n{director}")
     if context:
-        parts.append(f"Continuity from the previous scene:\n{context}")
+        parts.append(context)
+    return "\n\n".join(parts)
+
+
+MOTION_RULES = """Motion reference: the user wants characters to perform the movement recorded in a motion video (below).
+- Put the motion subject's @handle in `subjects` of every shot in which the performers do that movement, next to the performers' handles.
+- In those shots, `action` describes exactly the moves the video shows during that shot's time range (the scene runs on the video 1:1 from 0 s), done by the performers, using their @handles and the @motion handle, e.g. "@lena and @marcus do the @dance routine: they step apart, spin once and meet again". Never invent other choreography or actions the video does not show; add only expression, interaction, wardrobe and setting the user asked for.
+- Cut points follow the video's own beats; a single continuous shot is right when the video is one continuous take."""
+
+
+def scene_context(previous: str = "", motion_notes: str = "") -> str:
+    """The free-text context block of the planner's user prompt."""
+    parts = []
+    if previous:
+        parts.append(f"Continuity from the previous scene:\n{previous}")
+    if motion_notes:
+        parts.append(f"{MOTION_RULES}\n\n{motion_notes}")
     return "\n\n".join(parts)
 
 
@@ -356,13 +372,17 @@ def _place_dialogue(shots: list[dict[str, Any]], prompt: str, known: set[str], c
 # ---------------------------------------------------------------- entry point
 
 async def plan_scene(scene: dict[str, Any], look: dict[str, Any], subjects: list[dict[str, Any]],
-                     audio: dict[str, Any], method: str, context: str = "", continuous: bool = False) -> dict[str, Any]:
+                     audio: dict[str, Any], method: str, context: str = "", continuous: bool = False,
+                     motion: dict[str, Any] | None = None, motion_notes: str = "") -> dict[str, Any]:
     """`look` is the scene's effective look with earlier project resolutions already applied.
-    `continuous` plans one unbroken take: the shots are beats joined by camera moves, not cuts."""
+    `continuous` plans one unbroken take: the shots are beats joined by camera moves, not cuts.
+    `motion` (cine.motion.motion_plan) names motion videos the scene asks characters to perform and
+    `motion_notes` what they show; every shot with a performer keeps the motion subject tagged."""
     if float(scene.get("durationS") or 0) <= 0:
         raise PlanError("Set a scene duration first.")
     if not (scene.get("prompt") or "").strip():
         raise PlanError("Write a scene prompt first.")
+    context = scene_context(context, motion_notes if motion else "")
     relevant, auto_fields = relevant_subjects(scene, subjects), auto_look_fields(look)
     record = None
     if method == "llm":
@@ -377,6 +397,11 @@ async def plan_scene(scene: dict[str, Any], look: dict[str, Any], subjects: list
     else:
         raw = heuristic_plan(scene, look, relevant, audio, auto_fields, continuous)
     out = normalize(raw, scene, look, relevant, auto_fields, continuous)
+    for handle, m in (motion or {}).items():
+        doers = set(m.get("performers") or [])
+        for s in out["shots"]:
+            if handle not in s["subjects"] and (not doers or doers & set(s["subjects"])):
+                s["subjects"].append(handle)
     if record:
         out["confidential"] = record
         out["warnings"] = record.get("warnings", []) + out["warnings"]

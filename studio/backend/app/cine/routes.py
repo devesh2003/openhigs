@@ -63,6 +63,8 @@ class SubjectBody(BaseModel):
     voice: str | None = None
     pinned: bool | None = None
     tags: list[str] | None = None
+    motionMode: str | None = None    # motion subjects: swap | transfer | camera (cine/motion.py)
+    motionWho: str | None = None     # who in the motion video each performer replaces, in order
 
 
 class SceneBody(BaseModel):

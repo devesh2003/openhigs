@@ -9,6 +9,7 @@ import {
   type GenerateRequest,
   type Music,
   type QualityId,
+  type RefRole,
   type Shots,
   type Upload,
   type UploadKind,
@@ -28,6 +29,10 @@ export interface RefItem {
   error?: string
   /** The @name was suggested automatically (not typed by the user). */
   autoNamed?: boolean
+  /** What the file is for; null = read from the prompt when the job runs. */
+  role?: RefRole | null
+  /** replacement_subject only: who in the edited clip it takes over from. */
+  replaces?: string
 }
 
 export type KeyframeSlot = 'start' | 'end'
@@ -256,7 +261,12 @@ export function toRequest(s: ComposerState, config: Config): GenerateRequest {
     style: resolveStyle(s.style, config),
     references: s.references
       .filter((r) => r.status === 'ready' && r.upload)
-      .map((r) => ({ upload_id: r.upload!.id, name: r.name })),
+      .map((r) => ({
+        upload_id: r.upload!.id,
+        name: r.name,
+        role: r.role ?? null,
+        replaces: r.role === 'replacement_subject' ? (r.replaces ?? '').trim() || null : null,
+      })),
     start_frame: s.startFrame?.status === 'ready' ? (s.startFrame.upload?.id ?? null) : null,
     end_frame: s.endFrame?.status === 'ready' ? (s.endFrame.upload?.id ?? null) : null,
     lora: s.lora && config.loras?.some((l) => l.id === s.lora) ? s.lora : null,
@@ -406,6 +416,15 @@ export function useComposer(config: Config, notify: Notify, options: ComposerOpt
     })
   }, [])
 
+  const setRefRole = useCallback((key: string, role: RefRole | null, replaces?: string) => {
+    setState((s) => ({
+      ...s,
+      references: s.references.map((r) =>
+        r.key === key ? { ...r, role, replaces: replaces ?? (role === 'replacement_subject' ? r.replaces : '') } : r,
+      ),
+    }))
+  }, [])
+
   /** Commit a rename; also rewrites `@old` tags in the prompt. */
   const renameRef = useCallback((key: string, rawName: string) => {
     setState((s) => withRename(s, key, rawName, false))
@@ -478,7 +497,8 @@ export function useComposer(config: Config, notify: Notify, options: ComposerOpt
       const wanted = sanitizeName((r.name ?? '').replace(/^@/, ''))
       const name = wanted ? uniqueName(wanted, taken) : nextDefaultName(kind, taken)
       taken.add(name)
-      return cached ? refFromUpload(cached, name) : refFromId(r.upload_id, name)
+      const item = cached ? refFromUpload(cached, name) : refFromId(r.upload_id, name)
+      return { ...item, role: r.role ?? null, replaces: r.replaces ?? '' }
     })
     const frame = (id: string | null, slot: KeyframeSlot) => {
       if (!id) return null
@@ -517,6 +537,7 @@ export function useComposer(config: Config, notify: Notify, options: ComposerOpt
     applyClip,
     removeRef,
     renameRef,
+    setRefRole,
     setKeyframe,
     setKeyframeUpload,
     loadParams,

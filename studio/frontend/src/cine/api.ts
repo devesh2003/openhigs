@@ -103,6 +103,8 @@ export interface SubjectInput {
   assets?: string[]
   voice?: string | null
   pinned?: boolean
+  motionMode?: 'swap' | 'transfer' | 'camera'
+  motionWho?: string
 }
 
 export type SubjectPatch = Partial<SubjectInput> & { tags?: string[] }

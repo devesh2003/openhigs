@@ -42,10 +42,13 @@ def route(*, clip_shots: list[dict[str, Any]], scene_shots: list[dict[str, Any]]
           uploads: dict[str, dict[str, Any]], previous: list[str] | None = None,
           retention_overrides: dict[str, str] | None = None,
           make_sheet: Callable[[dict[str, Any], list[dict[str, Any]]], dict[str, Any] | None] | None = None,
-          budget: dict[str, int] | None = None) -> tuple[list[dict[str, Any]], list[str]]:
+          budget: dict[str, int] | None = None, motions: list[str] | None = None,
+          performers: list[str] | None = None) -> tuple[list[dict[str, Any]], list[str]]:
     """Returns (refs, log). Each ref: upload_id, kind, subject, role, retention, sheet, name.
     `uploads` maps upload id -> upload row (kind, duration_s, name...). `make_sheet(subject, images)`
-    returns an upload row for a combined sheet, or None."""
+    returns an upload row for a combined sheet, or None. `motions` are motion subjects the scene asks
+    somebody to perform and `performers` the characters who do: both ride in every clip, whatever
+    the shot list tagged, because the clip is unusable without them."""
     b = {"images": MAX_IMAGES, "videos": MAX_VIDEOS, "audios": MAX_AUDIOS, "files": MAX_FILES, **(budget or {})}
     previous = previous or []
     overrides = retention_overrides or {}
@@ -53,6 +56,11 @@ def route(*, clip_shots: list[dict[str, Any]], scene_shots: list[dict[str, Any]]
     by_handle = {s["handle"]: s for s in subjects}
 
     in_clip = [h for h in dict.fromkeys(h for s in clip_shots for h in (s.get("subjects") or [])) if h in by_handle]
+    for h in list(performers or []) + list(motions or []):
+        if h in by_handle and h not in in_clip:
+            in_clip.append(h)
+            log.append(f"@{h}: rides in every clip because the scene asks for "
+                       + ("its movement." if h in (motions or []) else "it to perform a motion reference."))
     pinned = [s["handle"] for s in subjects if s.get("pinned") and s["handle"] not in in_clip]
     in_scene = [h for h in dict.fromkeys(h for s in scene_shots for h in (s.get("subjects") or []))
                 if h in by_handle and h not in in_clip and h not in pinned]
@@ -137,6 +145,8 @@ def route(*, clip_shots: list[dict[str, Any]], scene_shots: list[dict[str, Any]]
         s = by_handle[h]
         for v in assets_of(s, "video"):
             d = float(v.get("duration_s") or 0)
+            if h in (motions or []) and d > REF_MEDIA_S[1]:
+                d = REF_MEDIA_S[1]  # each clip gets its own slice of a long motion video
             if not REF_MEDIA_S[0] <= d <= REF_MEDIA_S[1] + 0.05:
                 log.append(f"@{h}: video {v.get('name') or v['id']} is {d:.1f} s; clip it to 2-15 s to use it.")
                 continue

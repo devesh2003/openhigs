@@ -186,6 +186,10 @@ def compile_brief(*, shots: list[dict[str, Any]], render_frames: int, lead_frame
         r["label"] = f"<Audio {i + 1}>"
     ref2va = bool(refs)
     mode = Mode.REF2VA if ref2va else Mode.T2VA
+    # "@a and @b do @motion": the motion video is edited with the performers swapped in, or copied
+    performed = [r for r in videos if r["role"] == "motion" and r.get("performers")]
+    swap = next((r for r in performed if r.get("motionMode", "swap") == "swap"), None)
+    swapped_in = set(swap["performers"]) if swap else set()
 
     manifest: list[ManifestEntry] = []
     for slot, r in enumerate(images + videos + audios, start=1):
@@ -194,8 +198,14 @@ def compile_brief(*, shots: list[dict[str, Any]], render_frames: int, lead_frame
             role = Role.VOICE_TIMBRE
         elif r["role"] == "style":
             role = Role.STYLE
+        elif r is swap:
+            role = Role.EDIT_SOURCE
+        elif r["role"] == "motion" and kind is AssetKind.VIDEO and r in performed and r.get("motionMode") == "transfer":
+            role = Role.SUBJECT
         elif r["role"] == "motion" and kind is AssetKind.VIDEO:
             role = Role.STRUCTURE
+        elif kind is AssetKind.IMAGE and r.get("subject") in swapped_in and r["role"] in SUBJECT_KIND:
+            role = Role.REPLACEMENT_SUBJECT
         elif r["role"] == "location":
             role = Role.ENVIRONMENT
         else:
@@ -210,7 +220,11 @@ def compile_brief(*, shots: list[dict[str, Any]], render_frames: int, lead_frame
         if h and r["role"] in SUBJECT_KIND and h not in subject_order:
             subject_order.append(h)
     labels = {h: f"<Subject {i + 1}>" for i, h in enumerate(subject_order)}
-    namer = _Namer(by_handle, labels if ref2va else {})
+    names = dict(labels) if ref2va else {}
+    for r in performed:
+        if r.get("motionMode", "swap") in ("swap", "transfer"):
+            names[r["subject"]] = f"the movements of the figures in {r['label']}"
+    namer = _Namer(by_handle, names)
 
     # Speakers, in order of first line.
     speakers: dict[str, SpeakerPlan] = {}
@@ -233,7 +247,31 @@ def compile_brief(*, shots: list[dict[str, Any]], render_frames: int, lead_frame
     lead_ms = round(lead_frames / FPS * 1000)
     plans: list[ShotPlan] = []
     language = audio.get("language") or "English"
-    if continuous and shots:
+    if swap and shots:
+        # The edited clip owns the camera and the cutting; the shots only say what the people do and
+        # when, so they become timed beats of one shot with no camera prose.
+        beats, seen = [], []
+        namer.new_shot()
+        for i, shot in enumerate(shots):
+            action = _drop_camera_prose(namer.sub(shot.get("action") or ""))
+            at = round(float(shot["startS"]) * 1000) + lead_ms if i else 0
+            text = _sentence(f"At {ms_to_timestamp(min(total_ms - 1, at))}, {_lower_lead(action)}") if i else _sentence(action)
+            parts = [f"The camera repeats the original camera movement, framing and cuts of {swap['label']}." if not i else "",
+                     text]
+            if shot.get("sound"):
+                parts.append(_sentence(namer.sub(shot["sound"])))
+            for p in shot.get("performance") or []:
+                parts.append(_sentence(looklib.performance_phrase(p.get("emotion"), p.get("intensity"),
+                                                                   namer.name(p.get("subject") or ""))))
+            for d in shot.get("dialogue") or []:
+                sp = speakers.get((d.get("speaker") or "").lower())
+                parts.append(dialogue_markup(DialogueLine(text=d["line"], language=language,
+                                                          voiceover=bool(d.get("voiceover"))), sp))
+            beats.append(" ".join(p for p in parts if p))
+            seen += [labels[h] for h in shot.get("subjects") or [] if h in labels and labels[h] not in seen]
+        plans.append(ShotPlan(n=1, start_ms=0, end_ms=total_ms, subjects=seen, body=" ".join(beats),
+                              word_target=120 * len(shots)))
+    elif continuous and shots:
         beats, seen = [], []
         namer.new_shot()
         for i, shot in enumerate(shots):
@@ -271,6 +309,17 @@ def compile_brief(*, shots: list[dict[str, Any]], render_frames: int, lead_frame
         sp.appears_in = [p.n for p in plans if sp.label in p.subjects] or [p.n for p in plans]
         sp.retention_note = retention_note(sp)
         subject_plans.append(sp)
+    if swap:
+        # one figure of the edited clip per performer, each handed to the performer who replaces it
+        for h, who in zip(swap["performers"], swap.get("figures") or []):
+            s = by_handle.get(h) or {}
+            words = " with ".join(x for x in ((s.get("descriptor") or h).strip(), (s.get("details") or "").strip()) if x)
+            incoming = labels.get(h) or words
+            fig = SubjectPlan(label=f"<Subject {len(subject_plans) + 1}>", kind="person", sources=[swap["label"]],
+                              descriptor=who, retention="attribute_transfer", taken_over_by=incoming)
+            fig.appears_in = [p.n for p in plans]
+            fig.retention_note = retention_note(fig)
+            subject_plans.append(fig)
 
     summary = namer.sub(plan.get("summary") or "")
     if continuation == "tail":
@@ -294,8 +343,16 @@ def compile_brief(*, shots: list[dict[str, Any]], render_frames: int, lead_frame
     task_types = []
     if images or videos:
         task_types.append("reference generation")
+    if swap:
+        task_types.append("video editing")
     if audios:
         task_types.append("audio reference")
+    for r in performed:
+        if r is swap or r.get("motionMode") != "transfer":
+            continue
+        who = " and ".join(namer.name(h) for h in r["performers"])
+        summary = (f"{summary} {who} perform exactly the movements of the figures in {r['label']}: the same steps, "
+                   "poses and timing, each keeping their own face, hair and outfit.").strip()
 
     target = Target(nominal_seconds=render_frames / FPS, frames=render_frames, canvas=(width, height))
     plan_obj = Plan(mode=mode, target=target, manifest=manifest if ref2va else [],
