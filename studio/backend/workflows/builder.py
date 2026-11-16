@@ -72,6 +72,8 @@ _UP_LOAD, _UP_DRAFT, _UP_PROMPT, _UP_COND = "1", "2", "10", "11"
 _UP_UPSCALE, _UP_NOISE, _UP_FINISH, _UP_SAVE = "14", "17", "22", "23"
 # build_clip guide nodes: loader str(160 + i), MiniMaxH3AddGuide str(180 + i).
 _GUIDE_LOADER_BASE, _GUIDE_NODE_BASE = 160, 180
+# Style LoRAs chained after the turbo LoRA slot: str(30 + i).
+_STYLE_LORA_BASE, MAX_STYLE_LORAS = 30, 4
 MAX_GUIDES = _GUIDE_NODE_BASE - _GUIDE_LOADER_BASE
 GUIDE_KINDS = ("video", "image")
 CLIP_MODES = ("ref2va", "fl2va")
@@ -209,7 +211,33 @@ def build_clip(p: dict) -> tuple[dict, dict]:
     g[_D_SCHED]["inputs"]["steps"] = steps
     g[_D_NOISE]["inputs"]["noise_seed"] = _noise_seed(p)
     g[_D_SAVE]["inputs"]["filename_prefix"] = _output_prefix(p)
+    _add_style_loras(g, p)
     return g, {"video": _D_SAVE, "brief": _D_BRIEF}
+
+
+def _add_style_loras(g: dict, p: dict) -> None:
+    """p['loras'] = [{'name', 'strength'}]: LoraLoaderModelOnly nodes chained into the sampler's model
+    after the turbo slot, so they apply on top of any quality."""
+    raw = p.get("loras") or []
+    if not isinstance(raw, list) or len(raw) > MAX_STYLE_LORAS:
+        raise ValueError(f"loras must be a list of at most {MAX_STYLE_LORAS}")
+    src = g[_D_GUIDER]["inputs"]["model"]
+    for i, lo in enumerate(raw):
+        name = str((lo or {}).get("name") or "").strip()
+        if not name:
+            raise ValueError(f"loras[{i}].name is required")
+        try:
+            strength = float(lo.get("strength", 1.0))
+        except (TypeError, ValueError):
+            raise ValueError(f"loras[{i}].strength must be a number") from None
+        if not 0.0 <= strength <= 2.0:
+            raise ValueError(f"loras[{i}].strength must be 0-2, got {strength}")
+        nid = str(_STYLE_LORA_BASE + i)
+        g[nid] = {"class_type": "LoraLoaderModelOnly", "_meta": {"title": f"Style LoRA {i + 1}"},
+                  "inputs": {"model": src, "lora_name": name, "strength_model": strength}}
+        src = [nid, 0]
+    g[_D_GUIDER]["inputs"]["model"] = src
+    g[_D_SCHED]["inputs"]["model"] = src
 
 
 def _guides(p: dict, frames: int) -> list[dict]:
@@ -363,6 +391,7 @@ def _patch_render(g: dict, p: dict, model_source: list, seed: int) -> None:
     g[_D_SCHED]["inputs"]["steps"] = steps
     g[_D_NOISE]["inputs"]["noise_seed"] = seed
     g[_D_SAVE]["inputs"]["filename_prefix"] = _output_prefix(p)
+    _add_style_loras(g, p)
 
 
 def _add_ref_loaders(g: dict, refs: dict) -> None:

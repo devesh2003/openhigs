@@ -17,7 +17,7 @@ JSON_JOB_COLUMNS = {"params", "extra"}
 UPLOAD_COLUMNS = [
     "id", "kind", "filename", "ext", "mime", "size", "width", "height", "duration_s",
     "has_thumb", "created_at", "is_asset", "name", "source_id", "clip_start", "clip_end",
-    "analysis", "analysis_status", "analysis_version", "analysis_at",
+    "analysis", "analysis_status", "analysis_version", "analysis_at", "deleted_at",
 ]
 # Columns added after the first release; existing databases get them via ALTER TABLE.
 UPLOAD_MIGRATIONS = {
@@ -30,6 +30,7 @@ UPLOAD_MIGRATIONS = {
     "analysis_status": "TEXT",
     "analysis_version": "TEXT",
     "analysis_at": "REAL",
+    "deleted_at": "REAL",  # set while an asset sits in the trash
 }
 
 SCHEMA = """
@@ -152,8 +153,8 @@ class Database:
             row = self._conn.execute("SELECT * FROM uploads WHERE id = ?", (upload_id,)).fetchone()
         return dict(row) if row else None
 
-    def list_assets(self, kind: str | None = None) -> list[dict[str, Any]]:
-        query = "SELECT * FROM uploads WHERE is_asset = 1"
+    def list_assets(self, kind: str | None = None, trash: bool = False) -> list[dict[str, Any]]:
+        query = "SELECT * FROM uploads WHERE is_asset = 1 AND deleted_at IS " + ("NOT NULL" if trash else "NULL")
         args: tuple[Any, ...] = ()
         if kind:
             query += " AND kind = ?"
@@ -171,6 +172,12 @@ class Database:
                 f"UPDATE uploads SET {', '.join(f'{c} = ?' for c in cols)} WHERE id = ?",
                 [fields[c] for c in cols] + [upload_id],
             )
+
+    def trashed_before(self, cutoff: float) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute("SELECT * FROM uploads WHERE deleted_at IS NOT NULL AND deleted_at < ?",
+                                      (cutoff,)).fetchall()
+        return [dict(r) for r in rows]
 
     def delete_upload(self, upload_id: str) -> None:
         with self._lock:

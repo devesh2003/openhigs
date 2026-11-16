@@ -3,13 +3,18 @@ import { AlertCircle, CheckCircle2, Info, X } from 'lucide-react'
 import { cn } from '../lib/utils'
 
 type ToastTone = 'info' | 'success' | 'error'
+export interface ToastAction {
+  label: string
+  onClick: () => void
+}
 interface ToastItem {
   id: number
   tone: ToastTone
   message: string
+  action?: ToastAction
 }
 
-type Notify = (message: string, tone?: ToastTone) => void
+export type Notify = (message: string, tone?: ToastTone, action?: ToastAction) => void
 
 const ToastContext = createContext<Notify>(() => {})
 
@@ -24,14 +29,14 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   const dismiss = useCallback((id: number) => setItems((prev) => prev.filter((t) => t.id !== id)), [])
 
   const notify = useCallback<Notify>(
-    (message, tone = 'info') => {
+    (message, tone = 'info', action) => {
       const id = nextId.current++
       setItems((prev) => {
         // Collapse duplicates so repeated limit warnings don't stack up.
         const filtered = prev.filter((t) => t.message !== message)
-        return [...filtered.slice(-3), { id, tone, message }]
+        return [...filtered.slice(-3), { id, tone, message, action }]
       })
-      setTimeout(() => dismiss(id), tone === 'error' ? 6000 : 3800)
+      setTimeout(() => dismiss(id), action ? 9000 : tone === 'error' ? 6000 : 3800)
     },
     [dismiss],
   )
@@ -60,6 +65,18 @@ export function ToastProvider({ children }: { children: ReactNode }) {
                 )}
               />
               <span className="flex-1 leading-snug">{t.message}</span>
+              {t.action && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    dismiss(t.id)
+                    t.action?.onClick()
+                  }}
+                  className="-my-0.5 rounded-md px-2 py-0.5 text-[12.5px] font-semibold text-accent transition hover:bg-accent/10 touch:-my-1.5 touch:px-3 touch:py-2"
+                >
+                  {t.action.label}
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => dismiss(t.id)}

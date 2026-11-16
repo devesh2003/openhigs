@@ -107,7 +107,8 @@ class MasterBody(BaseModel):
 
 @router.get("/options")
 async def options():
-    return svc().options()
+    from .. import loras
+    return {**svc().options(), "loras": await loras.available()}
 
 
 @router.get("/projects")

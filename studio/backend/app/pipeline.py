@@ -202,6 +202,7 @@ async def run_draft(mgr: "JobManager", job: Job) -> None:
         "start_frame": start_frame, "end_frame": end_frame,
         "output_prefix": f"h3studio/{job.id}",
         "effort": "max" if settings.thinking("generate") else "standard",
+        "loras": [{"name": p["lora"], "strength": float(p.get("lora_strength") or 1.0)}] if p.get("lora") else [],
     }
     remote = settings.remote("generate")
     if remote:
@@ -278,6 +279,7 @@ async def run_clip(mgr: "JobManager", job: Job) -> None:
         "brief": job.brief or x.get("brief") or "", "mode": x["mode"], "width": job.width, "height": job.height,
         "frames": job.frames, "steps": x["steps"], "turbo": bool(x.get("turbo")), "seed": job.seed,
         "images": lists["image"], "videos": lists["video"], "audios": lists["audio"], "guides": guides,
+        "loras": x.get("loras") or [],
         "output_prefix": f"h3studio/{job.id}",
     }
     mgr.set_progress(job, 0.02, "Building workflow")

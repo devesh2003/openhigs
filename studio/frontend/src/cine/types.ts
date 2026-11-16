@@ -38,6 +38,7 @@ export interface GenConfig {
   sampling: { quality: Quality; steps: number | null; turbo: boolean }
   takes: number
   master: { target: MasterTarget }
+  lora?: { name: string | null; strength: number } // style LoRA from options.loras
 }
 
 /** Deep-partial overrides; a null leaf in a PATCH means "reset to the inherited value". */
@@ -93,6 +94,7 @@ export interface StudioOptions {
   fps: number
   costTable: CostRow[]
   qualities: { id: Quality; label: string; steps: [number, number] }[] // [text-only, with references]
+  loras?: { id: string; label: string }[] // style LoRAs installed in ComfyUI
 }
 
 export interface Project {

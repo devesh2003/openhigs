@@ -404,7 +404,7 @@ export const mockClient: Client = {
   },
   async listAssets(kind) {
     return [...uploads.values()]
-      .filter((u): u is Asset => !!u.is_asset && (!kind || u.kind === kind))
+      .filter((u): u is Asset => !!u.is_asset && !(u as Asset).deleted_at && (!kind || u.kind === kind))
       .sort((a, b) => (b.created_at ?? '').localeCompare(a.created_at ?? ''))
       .map(clone)
   },
@@ -425,6 +425,22 @@ export const mockClient: Client = {
     await sleep(150)
     if (inUseByActiveJob(id))
       throw new ApiError('This asset is used by a queued or running generation. Wait for it to finish or cancel it, then try again.', 409)
+    const a = uploads.get(id) as Asset
+    a.deleted_at = new Date().toISOString()
+    a.purge_at = new Date(Date.now() + 7 * 86400e3).toISOString()
+  },
+  async listTrash() {
+    return [...uploads.values()].filter((u): u is Asset => !!u.is_asset && !!(u as Asset).deleted_at).map(clone)
+  },
+  async restoreAsset(id) {
+    const a = getAsset(id) as Asset
+    a.deleted_at = null
+    a.purge_at = null
+    return clone(a) as Asset
+  },
+  async purgeAsset(id) {
+    getAsset(id)
+    await sleep(150)
     uploads.delete(id)
   },
   async saveAsset(id) {

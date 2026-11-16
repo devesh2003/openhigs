@@ -1,5 +1,6 @@
+import { useEffect, useState } from 'react'
 import { Film, Info, Loader2, Settings2, Sparkles, Wand2 } from 'lucide-react'
-import { resolveStyle, styleOptions, type Config, type Creativity } from '../api'
+import { resolveStyle, styleOptions, type Config, type Creativity, type LoraOption } from '../api'
 import type { HealthState } from '../hooks/useBackend'
 import { DEFAULT_COMPOSER, type KeyframeSlot, type RefItem, type useComposer } from '../hooks/useComposer'
 import { cn } from '../lib/utils'
@@ -142,6 +143,17 @@ export function Composer({ config, composer, health, submitting, onGenerate, onC
           />
         </div>
 
+        {!!config.loras?.length && (
+          <LoraPicker
+            loras={config.loras}
+            range={config.lora_strength_range ?? [0, 2]}
+            value={state.lora}
+            strength={state.loraStrength}
+            onChange={(lora) => patch({ lora })}
+            onStrength={(loraStrength) => patch({ loraStrength })}
+          />
+        )}
+
         <Collapsible
           title="Advanced"
           icon={<Settings2 className="size-4" />}
@@ -247,5 +259,66 @@ export function Composer({ config, composer, health, submitting, onGenerate, onC
         </div>
       </div>
     </form>
+  )
+}
+
+
+/** A style LoRA from ComfyUI's models/loras, applied on top of any quality, and its strength. */
+export function LoraPicker({
+  loras,
+  range,
+  value,
+  strength,
+  onChange,
+  onStrength,
+  commitOnRelease = false,
+}: {
+  loras: LoraOption[]
+  range: [number, number]
+  value: string | null
+  strength: number
+  onChange: (id: string | null) => void
+  onStrength: (s: number) => void
+  /** Report the strength only when the slider is let go (each report saves and recompiles in the studio). */
+  commitOnRelease?: boolean
+}) {
+  const [live, setLive] = useState(strength)
+  useEffect(() => setLive(strength), [strength])
+  const commit = () => live !== strength && onStrength(live)
+  return (
+    <div>
+      <Label hint={value ? `strength ${live.toFixed(2)}` : undefined}>LoRA</Label>
+      <select
+        aria-label="LoRA"
+        value={value ?? ''}
+        onChange={(e) => onChange(e.target.value || null)}
+        className="h-9 w-full rounded-xl border border-white/[0.08] bg-white/[0.03] px-3 text-[13px] text-white/85 outline-none transition hover:border-white/15 focus:border-accent/50 touch:h-11 touch:text-base"
+      >
+        <option value="">None</option>
+        {loras.map((l) => (
+          <option key={l.id} value={l.id}>
+            {l.label}
+          </option>
+        ))}
+      </select>
+      {value && (
+        <input
+          type="range"
+          aria-label="LoRA strength"
+          min={range[0]}
+          max={Math.min(range[1], 1.5)}
+          step={0.05}
+          value={live}
+          onChange={(e) => {
+            setLive(Number(e.target.value))
+            if (!commitOnRelease) onStrength(Number(e.target.value))
+          }}
+          onPointerUp={commitOnRelease ? commit : undefined}
+          onKeyUp={commitOnRelease ? commit : undefined}
+          onBlur={commitOnRelease ? commit : undefined}
+          className="mt-2.5 w-full accent-[var(--color-accent)] touch:h-8"
+        />
+      )}
+    </div>
   )
 }

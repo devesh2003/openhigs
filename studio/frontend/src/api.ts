@@ -50,6 +50,14 @@ export interface Config {
   styles?: StyleOption[]
   default_style?: string
   shot_modes?: string[]
+  /** Style LoRAs installed in ComfyUI (models/loras), usable on any render. */
+  loras?: LoraOption[]
+  lora_strength_range?: [number, number]
+}
+
+export interface LoraOption {
+  id: string // file name, as ComfyUI lists it
+  label: string
 }
 
 export interface ClipRange {
@@ -78,6 +86,9 @@ export interface Upload {
 export interface Asset extends Upload {
   name: string
   is_asset: boolean
+  /** Set while the asset sits in the trash; it is deleted for good at `purge_at`. */
+  deleted_at?: string | null
+  purge_at?: string | null
 }
 
 export interface ClipRequest {
@@ -109,6 +120,8 @@ export interface GenerateRequest {
   references: ReferenceParam[]
   start_frame: string | null
   end_frame: string | null
+  lora?: string | null
+  lora_strength?: number
 }
 
 export interface UpscaleEntry {
@@ -313,6 +326,9 @@ interface Client {
   uploadAsset(file: File, onProgress?: (fraction: number) => void, signal?: AbortSignal, name?: string): Promise<Asset>
   renameAsset(id: string, name: string): Promise<Asset>
   deleteAsset(id: string): Promise<void>
+  listTrash(): Promise<Asset[]>
+  restoreAsset(id: string): Promise<Asset>
+  purgeAsset(id: string): Promise<void>
   saveAsset(id: string): Promise<Asset>
   clip(req: ClipRequest): Promise<Upload>
   subscribe(onMessage: (msg: WsMessage) => void, onStatus: (connected: boolean) => void): () => void
@@ -421,6 +437,11 @@ const realClient: Client = {
   deleteAsset: async (id) => {
     await request<{ ok: boolean }>(`/api/assets/${encodeURIComponent(id)}`, { method: 'DELETE' })
   },
+  listTrash: async () => (await request<{ assets: Asset[] }>('/api/assets?trash=true')).assets,
+  restoreAsset: (id) => request<Asset>(`/api/assets/${encodeURIComponent(id)}/restore`, { method: 'POST' }),
+  purgeAsset: async (id) => {
+    await request<{ ok: boolean }>(`/api/assets/${encodeURIComponent(id)}?purge=true`, { method: 'DELETE' })
+  },
   saveAsset: (id) => request<Asset>(`/api/assets/${encodeURIComponent(id)}/save`, { method: 'POST' }),
   clip: (req) => request<Upload>('/api/clip', { method: 'POST', body: JSON.stringify(req) }),
   subscribe: subscribeWs,
@@ -487,6 +508,9 @@ export const api: Client = {
     return a
   },
   deleteAsset: async (id) => (await getClient()).deleteAsset(id),
+  listTrash: async () => (await getClient()).listTrash(),
+  restoreAsset: async (id) => (await getClient()).restoreAsset(id),
+  purgeAsset: async (id) => (await getClient()).purgeAsset(id),
   saveAsset: async (id) => {
     const a = await (await getClient()).saveAsset(id)
     rememberUpload(a)

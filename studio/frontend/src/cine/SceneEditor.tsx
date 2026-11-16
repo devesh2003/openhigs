@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { Clapperboard, ListOrdered, Loader2, Lock, Play, Quote, Wand2 } from 'lucide-react'
+import { LoraPicker } from '../components/Composer'
 import { DeleteButton } from '../components/JobControls'
 import { cn } from '../lib/utils'
 import type { CompileConflict } from './api'
@@ -169,6 +170,19 @@ function RenderSettings({ studio, scene }: { studio: StudioApi; scene: Scene }) 
         </button>
       </div>
       {stepsText && <span className="text-[11px] text-white/40 tabular-nums max-lg:text-[12px]">{stepsText}</span>}
+      {!!studio.options?.loras?.length && (
+        <div className="w-[260px] max-lg:w-full">
+          <LoraPicker
+            commitOnRelease
+            loras={studio.options.loras}
+            range={[0, 2]}
+            value={cfg.lora?.name ?? null}
+            strength={cfg.lora?.strength ?? 1}
+            onChange={(name) => void studio.patchScene(scene.id, { configOverrides: { lora: { name, strength: cfg.lora?.strength ?? 1 } } })}
+            onStrength={(strength) => void studio.patchScene(scene.id, { configOverrides: { lora: { name: cfg.lora?.name ?? null, strength } } })}
+          />
+        </div>
+      )}
     </div>
   )
 }

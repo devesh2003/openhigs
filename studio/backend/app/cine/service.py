@@ -647,12 +647,15 @@ class CineService:
             guides.append({"kind": "head" if kind == "prequel" else "tail", "clip_id": guide_source,
                            "frame_idx": -lead if kind == "prequel" else 0, "frames": lead})
         brief_text = clip["brief"] if clip.get("briefCustom") else compiled["text"]
+        lora = ccfg.get("lora") or {}
+        loras = [{"name": lora["name"], "strength": float(lora.get("strength", 1.0))}] if lora.get("name") else []
         sig = _sig(brief_text, compiled["mode"], [r["upload_id"] for r in refs], render, width, height, steps,
-                   turbo, guides)
+                   turbo, guides, *([loras] if loras else []))
         clip.update({
             "kind": kind, "shots": local, "renderFrames": render, "leadFrames": lead, "keepStart": keep_start,
             "keepEnd": keep_end, "mode": compiled["mode"], "width": width, "height": height, "steps": steps,
             "turbo": turbo, "quality": quality, "refs": refs, "routerLog": router_log, "guides": guides, "brief": brief_text,
+            "loras": loras,
             "compiledBrief": compiled["text"], "briefHash": hashlib.sha256(brief_text.encode()).hexdigest()[:16],
             "briefCustom": bool(clip.get("briefCustom")), "warnings": warnings, "findings": compiled["findings"],
             "resolvedConfig": ccfg, "renderSig": sig,
@@ -712,7 +715,8 @@ class CineService:
             clip["briefHash"] = hashlib.sha256(clip["brief"].encode()).hexdigest()[:16]
             clip["renderSig"] = _sig(clip["brief"], clip["mode"], [r["upload_id"] for r in clip["refs"]],
                                      clip["renderFrames"], clip["width"], clip["height"], clip["steps"],
-                                     clip.get("turbo"), clip.get("guides"))
+                                     clip.get("turbo"), clip.get("guides"),
+                                     *([clip["loras"]] if clip.get("loras") else []))
         if body.get("selectedTake") is not None:
             self._select_take(clip, body["selectedTake"])
         self.store.save_clip(clip)
@@ -813,6 +817,7 @@ class CineService:
                        "scene_id": scene["id"], "project_id": scene["project_id"], "mode": clip["mode"],
                        "brief": clip["brief"], "refs": refs, "guides": guides, "steps": clip["steps"],
                        "turbo": clip.get("turbo", False), "take": first + i, "takes": n,
+                       "loras": clip.get("loras") or [],
                        # what this take was rendered for; a later recompile must not change how it is cut
                        "keep_start": int(clip["keepStart"]), "keep_end": int(clip["keepEnd"]),
                        "render_sig": clip["renderSig"], "guide_take": src_take.id if src_take else None,

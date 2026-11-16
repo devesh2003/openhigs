@@ -19,7 +19,7 @@ from fastapi.staticfiles import StaticFiles
 from PIL import Image
 from pydantic import BaseModel, Field
 
-from . import config, hosted, media, settings
+from . import config, hosted, loras, media, settings
 from .comfy import ComfyClient
 from .db import Database
 from . import analysis
@@ -125,11 +125,13 @@ async def lifespan(app: FastAPI):
     await state.analyst.start()
     await state.jobs.start()
     await state.cine.start()
+    purger = asyncio.create_task(_purge_loop())
     log.info("H3 Studio backend up: mode=%s comfy=%s llm=%s data=%s",
              "MOCK" if config.MOCK else "real", config.COMFY_URL, config.LLM_BASE_URL, config.DATA_DIR)
     try:
         yield
     finally:
+        purger.cancel()
         await state.cine.stop()
         await state.jobs.stop()
         await state.analyst.stop()
@@ -175,6 +177,7 @@ async def get_config():
         "upscale_resolutions": config.UPSCALE_RESOLUTIONS,
         "styles": config.styles(), "default_style": config.DEFAULT_STYLE, "shot_modes": config.SHOT_MODES,
         "llm_ready": h["llm"], "comfy_ready": h["comfy"], "gpu_ready": h["gpu"],
+        "loras": await loras.available(), "lora_strength_range": list(loras.STRENGTH_RANGE),
         "mock": config.MOCK,
     }
 
@@ -227,6 +230,8 @@ def _upload_api(u: dict[str, Any]) -> dict[str, Any]:
         "width": u["width"], "height": u["height"], "duration_s": u["duration_s"],
         "size": u.get("size"), "is_asset": bool(u.get("is_asset")), "source_id": u.get("source_id"),
         "clip": clip, "created_at": _iso(u.get("created_at")),
+        "deleted_at": _iso(u.get("deleted_at")) if u.get("deleted_at") else None,
+        "purge_at": _iso(u["deleted_at"] + TRASH_DAYS * 86400) if u.get("deleted_at") else None,
         "analysis": _analysis_api(u),
     }
 
@@ -361,10 +366,10 @@ class ClipRequest(BaseModel):
 
 
 @app.get("/api/assets")
-async def list_assets(kind: str | None = None):
+async def list_assets(kind: str | None = None, trash: bool = False):
     if kind and kind not in ("image", "video", "audio"):
         raise HTTPException(400, "kind must be image, video or audio")
-    return {"assets": [_upload_api(u) for u in state.db.list_assets(kind)]}
+    return {"assets": [_upload_api(u) for u in state.db.list_assets(kind, trash=trash)]}
 
 
 @app.post("/api/assets")
@@ -398,15 +403,49 @@ async def save_asset(upload_id: str):
 
 
 @app.delete("/api/assets/{upload_id}")
-async def delete_asset(upload_id: str):
+async def delete_asset(upload_id: str, purge: bool = False):
+    """Moves an asset to the trash (restorable for TRASH_DAYS); purge=true deletes it for good."""
     up = _get_upload(upload_id)
     if _active_job_uses(upload_id):
         raise HTTPException(409, "This asset is used by a queued or running generation; delete it after it finishes.")
+    if purge:
+        _purge_upload(up)
+    elif not up.get("deleted_at"):
+        state.db.update_upload(upload_id, deleted_at=time.time())
+    return {"ok": True}
+
+
+@app.post("/api/assets/{upload_id}/restore")
+async def restore_asset(upload_id: str):
+    _get_upload(upload_id)
+    state.db.update_upload(upload_id, deleted_at=None)
+    return _upload_api(_get_upload(upload_id))
+
+
+TRASH_DAYS = 7
+
+
+def _purge_upload(up: dict[str, Any]) -> None:
     (config.UPLOADS_DIR / f"{up['id']}.{up['ext']}").unlink(missing_ok=True)
     (config.UPLOADS_DIR / f"{up['id']}_thumb.jpg").unlink(missing_ok=True)
-    state.db.delete_upload(upload_id)
-    state.cine.forget_upload(upload_id)
-    return {"ok": True}
+    state.db.delete_upload(up["id"])
+    state.cine.forget_upload(up["id"])
+
+
+async def _purge_loop() -> None:
+    while True:
+        try:
+            purge_trash()
+        except Exception:  # never let the sweep take the app down
+            log.exception("trash sweep failed")
+        await asyncio.sleep(3600)
+
+
+def purge_trash() -> None:
+    for up in state.db.trashed_before(time.time() - TRASH_DAYS * 86400):
+        if not _active_job_uses(up["id"]):
+            log.info("trash: deleting %s (%s) for good", up["id"], up.get("name") or up.get("filename"))
+            _purge_upload(up)
 
 
 # Long side capped at 1920, even dimensions, 24 fps (H3 reads reference video as 24 fps).
@@ -499,6 +538,8 @@ class GenerateRequest(BaseModel):
     references: list[Reference] = Field(default_factory=list)
     start_frame: str | None = None
     end_frame: str | None = None
+    lora: str | None = None          # a style LoRA from /api/config "loras"
+    lora_strength: float = loras.DEFAULT_STRENGTH
 
 
 class UpscaleRequest(BaseModel):
@@ -515,6 +556,9 @@ def _get_job(job_id: str):
 @app.post("/api/generate")
 async def generate(req: GenerateRequest):
     data = req.model_dump()
+    problem = await loras.check(data.get("lora"), data.get("lora_strength"))
+    if problem:
+        raise HTTPException(400, problem)
     try:
         resolved = prepare_generate(data, state.db)
     except ValidationError as e:

@@ -488,3 +488,30 @@ class ClipTests(BuilderTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class StyleLoraTests(BuilderTestCase):
+    LORA = {"name": "HMNSFW-Extreme-Realism.safetensors", "strength": 0.8}
+
+    def test_chained_after_turbo_and_alone(self):
+        for quality, upstream in (("fast", "10"), ("standard", "1")):
+            g, out = builder.build_draft(base(quality=quality, loras=[self.LORA]))
+            self.assertWellFormed(g, out)
+            self.assertEqual(g["30"]["class_type"], "LoraLoaderModelOnly")
+            self.assertEqual(g["30"]["inputs"]["model"], [upstream, 0])
+            self.assertEqual(g["30"]["inputs"]["strength_model"], 0.8)
+            self.assertEqual(g["12"]["inputs"]["model"], ["30", 0])
+            self.assertEqual(g["14"]["inputs"]["model"], ["30", 0])
+
+    def test_clip_and_two_loras(self):
+        g, out = builder.build_clip(clip(loras=[self.LORA, {"name": "b.safetensors", "strength": 1}]))
+        self.assertWellFormed(g, out)
+        self.assertEqual(g["31"]["inputs"]["model"], ["30", 0])
+        self.assertEqual(g["12"]["inputs"]["model"], ["31", 0])
+
+    def test_none_and_bad_input(self):
+        g, _ = builder.build_draft(base())
+        self.assertNotIn("30", g)
+        for bad in ([{"name": ""}], [{"name": "a", "strength": 3}], [{"name": "a", "strength": "x"}]):
+            with self.assertRaises(ValueError):
+                builder.build_draft(base(loras=bad))

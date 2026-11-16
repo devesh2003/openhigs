@@ -49,6 +49,9 @@ export interface ComposerState {
   references: RefItem[]
   startFrame: RefItem | null
   endFrame: RefItem | null
+  /** Style LoRA file name (config.loras) or null for none. */
+  lora: string | null
+  loraStrength: number
 }
 
 export const DEFAULT_COMPOSER: ComposerState = {
@@ -67,6 +70,8 @@ export const DEFAULT_COMPOSER: ComposerState = {
   references: [],
   startFrame: null,
   endFrame: null,
+  lora: null,
+  loraStrength: 1,
 }
 
 const KIND_LIMIT_KEY = { image: 'images', video: 'videos', audio: 'audios' } as const
@@ -254,6 +259,8 @@ export function toRequest(s: ComposerState, config: Config): GenerateRequest {
       .map((r) => ({ upload_id: r.upload!.id, name: r.name })),
     start_frame: s.startFrame?.status === 'ready' ? (s.startFrame.upload?.id ?? null) : null,
     end_frame: s.endFrame?.status === 'ready' ? (s.endFrame.upload?.id ?? null) : null,
+    lora: s.lora && config.loras?.some((l) => l.id === s.lora) ? s.lora : null,
+    lora_strength: s.loraStrength,
   }
 }
 
@@ -495,6 +502,8 @@ export function useComposer(config: Config, notify: Notify, options: ComposerOpt
       references,
       startFrame: frame(p.start_frame, 'start'),
       endFrame: frame(p.end_frame, 'end'),
+      lora: p.lora ?? null,
+      loraStrength: p.lora_strength ?? 1,
     })
   }, [])
 

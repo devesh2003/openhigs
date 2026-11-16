@@ -10,6 +10,7 @@ import {
   Plus,
   RotateCcw,
   Scissors,
+  Trash2,
   Upload as UploadIcon,
   X,
 } from 'lucide-react'
@@ -17,7 +18,7 @@ import { api, ApiError, type Asset, type UploadKind } from '../api'
 import type { AssetsApi } from '../hooks/useAssets'
 import { fileKind, type Remaining } from '../hooks/useComposer'
 import { cn, formatBytes, formatDuration, formatSeconds, NAME_MAX, sanitizeName } from '../lib/utils'
-import { DeleteButton } from './JobControls'
+import type { Notify } from './Toast'
 import { ProgressRing, Waveform } from './ReferencesTray'
 import { CheckMark, Segmented, useModal } from './ui'
 
@@ -37,7 +38,6 @@ export interface StudioPickRequest {
 export type LibraryRequest = { mode: 'browse' } | { mode: 'pick'; target: 'references' | 'start' | 'end' } | StudioPickRequest
 
 type Filter = 'all' | UploadKind
-type Notify = (message: string, tone?: 'info' | 'success' | 'error') => void
 
 interface Pending {
   key: string
@@ -303,7 +303,15 @@ function AssetCard({
               <Scissors className="size-3.5" />
             </button>
           )}
-          <DeleteButton onConfirm={onDelete} className="touch:h-10 touch:min-w-10" />
+          <button
+            type="button"
+            onClick={onDelete}
+            aria-label={`Delete ${asset.name}`}
+            title="Delete"
+            className="inline-flex size-8 items-center justify-center rounded-lg border border-white/[0.08] bg-black/50 text-white/75 backdrop-blur transition hover:border-rose-400/40 hover:bg-rose-500/20 hover:text-rose-200 touch:size-10"
+          >
+            <Trash2 className="size-3.5" />
+          </button>
         </div>
 
         {error && (
@@ -329,6 +337,112 @@ function AssetCard({
         </div>
       </div>
     </div>
+  )
+}
+
+/** Names the asset and what deleting means; the only way an asset leaves the library. */
+function ConfirmDelete({ asset, purge, onCancel, onConfirm }: { asset: Asset; purge: boolean; onCancel: () => void; onConfirm: () => void }) {
+  const keep = useRef<HTMLButtonElement>(null)
+  useEffect(() => keep.current?.focus(), [])
+  const length = asset.duration_s ? ` · ${formatDuration(asset.duration_s)}` : ''
+  return (
+    <div className="animate-fade-in fixed inset-0 z-20 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm" role="presentation" onClick={onCancel}>
+      <div
+        role="alertdialog"
+        aria-modal="true"
+        aria-labelledby="confirm-delete-title"
+        aria-describedby="confirm-delete-text"
+        onClick={(e) => e.stopPropagation()}
+        onKeyDown={(e) => e.key === 'Escape' && (e.stopPropagation(), onCancel())}
+        className="animate-pop-in w-full max-w-sm rounded-2xl border border-white/10 bg-[#18181b] p-5 shadow-2xl shadow-black"
+      >
+        <h3 id="confirm-delete-title" className="text-[15px] font-semibold text-white/90">
+          {purge ? 'Delete for good?' : 'Move to Trash?'}
+        </h3>
+        <p className="mt-1 truncate text-[13px] font-medium text-white/75" title={asset.name}>
+          “{asset.name}”
+          <span className="font-normal text-white/40">
+            {' '}
+            · {asset.kind}
+            {length}
+          </span>
+        </p>
+        <p id="confirm-delete-text" className="mt-2 text-[12.5px] leading-relaxed text-white/50">
+          {purge
+            ? 'The file is removed from the server and cannot be recovered.'
+            : 'You can restore it from Trash for 7 days. Clips already made from it stay in your library.'}
+        </p>
+        <div className="mt-4 flex justify-end gap-2">
+          <button
+            ref={keep}
+            type="button"
+            onClick={onCancel}
+            className="inline-flex h-9 items-center rounded-xl px-3.5 text-[13px] font-medium text-white/70 transition hover:bg-white/[0.08] hover:text-white touch:h-11"
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            onClick={onConfirm}
+            className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-rose-500/90 px-3.5 text-[13px] font-semibold text-white transition hover:bg-rose-500 touch:h-11"
+          >
+            <Trash2 className="size-3.5" /> {purge ? 'Delete for good' : 'Move to Trash'}
+          </button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+function daysLeft(iso: string | null | undefined): string {
+  if (!iso) return ''
+  const days = Math.max(0, Math.ceil((Date.parse(iso) - Date.now()) / 86400e3))
+  return days <= 1 ? 'deleted within a day' : `deleted in ${days} days`
+}
+
+function TrashList({ items, onRestore, onPurge }: { items: Asset[] | null; onRestore: (a: Asset) => void; onPurge: (a: Asset) => void }) {
+  if (items === null) return <div className="py-10 text-center text-[13px] text-white/40">Loading Trash…</div>
+  if (!items.length)
+    return (
+      <div className="flex h-full min-h-[220px] flex-col items-center justify-center gap-2 text-center">
+        <Trash2 className="size-5 text-white/30" />
+        <p className="text-[13px] text-white/55">Trash is empty</p>
+        <p className="max-w-xs text-[12px] text-white/35">Deleted assets wait here for 7 days before they are removed for good.</p>
+      </div>
+    )
+  return (
+    <ul className="divide-y divide-white/[0.06] rounded-xl border border-white/[0.07]">
+      {items.map((a) => (
+        <li key={a.id} className="flex items-center gap-3 px-3 py-2.5">
+          <div className="size-12 shrink-0 overflow-hidden rounded-lg bg-white/[0.05]">
+            {a.thumb_url && <img src={a.thumb_url} alt="" className="size-full object-cover opacity-70" />}
+          </div>
+          <div className="min-w-0 flex-1">
+            <div className="truncate text-[13px] text-white/80">{a.name}</div>
+            <div className="text-[11.5px] text-white/40">
+              {a.kind}
+              {a.duration_s ? ` · ${formatDuration(a.duration_s)}` : ''} · {daysLeft(a.purge_at)}
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => onRestore(a)}
+            className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-white/[0.08] px-2.5 text-[12px] font-medium text-white/85 transition hover:bg-white/15 touch:h-10"
+          >
+            <RotateCcw className="size-3.5" /> Restore
+          </button>
+          <button
+            type="button"
+            onClick={() => onPurge(a)}
+            aria-label={`Delete ${a.name} for good`}
+            title="Delete for good"
+            className="inline-flex size-8 items-center justify-center rounded-lg text-white/45 transition hover:bg-rose-500/20 hover:text-rose-200 touch:size-10"
+          >
+            <Trash2 className="size-3.5" />
+          </button>
+        </li>
+      ))}
+    </ul>
   )
 }
 
@@ -365,12 +479,22 @@ export function AssetLibrary({ request, library, remaining, attachedIds, notify,
   const [pending, setPending] = useState<Pending[]>([])
   const [errors, setErrors] = useState<Record<string, string>>({})
   const [dragging, setDragging] = useState(false)
+  const [confirm, setConfirm] = useState<{ asset: Asset; purge: boolean } | null>(null)
+  const [showTrash, setShowTrash] = useState(false)
+  const [trash, setTrash] = useState<Asset[] | null>(null)
   const depth = useRef(0)
   const { assets, status, error, refresh, upsert, removeLocal } = library
 
   useEffect(() => {
     void refresh()
   }, [refresh])
+
+  const loadTrash = () =>
+    api.listTrash().then(setTrash, () => setTrash((t) => t ?? []))
+  useEffect(() => {
+    if (!picking) void loadTrash()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [picking])
 
   useEffect(() => {
     const ids = Object.keys(errors)
@@ -448,12 +572,34 @@ export function AssetLibrary({ request, library, remaining, attachedIds, notify,
     }
   }
 
+  const restore = async (asset: Asset) => {
+    try {
+      const back = await api.restoreAsset(asset.id)
+      upsert(back)
+      setTrash((t) => (t ?? []).filter((a) => a.id !== asset.id))
+      notify(`Restored “${asset.name}”`, 'success')
+    } catch (e) {
+      notify(`Couldn't restore “${asset.name}”: ${e instanceof Error ? e.message : 'failed'}`, 'error')
+    }
+  }
+
+  const purge = async (asset: Asset) => {
+    try {
+      await api.purgeAsset(asset.id)
+      setTrash((t) => (t ?? []).filter((a) => a.id !== asset.id))
+      notify(`Deleted “${asset.name}” for good`, 'success')
+    } catch (e) {
+      notify(`Couldn't delete “${asset.name}”: ${e instanceof Error ? e.message : 'failed'}`, 'error')
+    }
+  }
+
   const remove = async (asset: Asset) => {
     try {
       await api.deleteAsset(asset.id)
       removeLocal(asset.id)
       setSelected((cur) => cur.filter((a) => a.id !== asset.id))
-      notify(`Deleted “${asset.name}”`, 'success')
+      setTrash((t) => [{ ...asset, deleted_at: new Date().toISOString() }, ...(t ?? [])])
+      notify(`Moved “${asset.name}” to Trash`, 'success', { label: 'Undo', onClick: () => void restore(asset) })
     } catch (e) {
       const msg = e instanceof Error ? e.message : 'Could not delete asset'
       if (e instanceof ApiError && e.status === 409) setErrors((m) => ({ ...m, [asset.id]: msg }))
@@ -563,6 +709,23 @@ export function AssetLibrary({ request, library, remaining, attachedIds, notify,
             </div>
           )}
           <div className="flex items-center gap-2">
+            {!picking && (
+              <button
+                type="button"
+                onClick={() => {
+                  setShowTrash((v) => !v)
+                  void loadTrash()
+                }}
+                aria-pressed={showTrash}
+                className={cn(
+                  'inline-flex h-9 items-center gap-1.5 rounded-xl border px-3 text-[13px] font-medium transition touch:h-10',
+                  showTrash ? 'border-white/20 bg-white/[0.12] text-white' : 'border-white/10 bg-white/[0.03] text-white/65 hover:bg-white/10 hover:text-white',
+                )}
+              >
+                <Trash2 className="size-3.5" /> Trash
+                {!!trash?.length && <span className="text-[11px] text-white/45 tabular-nums">{trash.length}</span>}
+              </button>
+            )}
             <button
               type="button"
               onClick={() => inputRef.current?.click()}
@@ -583,7 +746,9 @@ export function AssetLibrary({ request, library, remaining, attachedIds, notify,
         </header>
 
         <div className="scroll-thin relative min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 py-5 max-sm:px-3 max-sm:py-4">
-          {status === 'loading' && assets.length === 0 ? (
+          {showTrash && !picking ? (
+            <TrashList items={trash} onRestore={(a) => void restore(a)} onPurge={(a) => setConfirm({ asset: a, purge: true })} />
+          ) : status === 'loading' && assets.length === 0 ? (
             <div className="grid grid-cols-2 gap-x-3 gap-y-4 sm:grid-cols-[repeat(auto-fill,minmax(176px,1fr))]" aria-busy="true" aria-label="Loading assets">
               {Array.from({ length: 10 }, (_, i) => (
                 <div key={i}>
@@ -641,7 +806,7 @@ export function AssetLibrary({ request, library, remaining, attachedIds, notify,
                     onToggle={() => toggle(asset)}
                     onAttach={() => onAttach(asset)}
                     onClip={() => onClip(asset)}
-                    onDelete={() => void remove(asset)}
+                    onDelete={() => setConfirm({ asset, purge: false })}
                     onRenamed={upsert}
                     onDismissError={() =>
                       setErrors((m) => {
@@ -654,6 +819,19 @@ export function AssetLibrary({ request, library, remaining, attachedIds, notify,
                 )
               })}
             </div>
+          )}
+
+          {confirm && (
+            <ConfirmDelete
+              asset={confirm.asset}
+              purge={confirm.purge}
+              onCancel={() => setConfirm(null)}
+              onConfirm={() => {
+                const { asset, purge: forGood } = confirm
+                setConfirm(null)
+                void (forGood ? purge(asset) : remove(asset))
+              }}
+            />
           )}
 
           {dragging && (

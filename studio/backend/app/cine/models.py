@@ -60,6 +60,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "sampling": {"quality": "standard", "steps": None, "turbo": False},
     "takes": 2,
     "master": {"target": "none"},
+    # a style LoRA from ComfyUI's models/loras (see app/loras.py); name None = none
+    "lora": {"name": None, "strength": 1.0},
 }
 
 LOOK_FIELDS = ("director", "genre", "era", "tempo", "cameraBody", "lens", "aperture", "lighting", "palette")
@@ -154,6 +156,11 @@ def validate_config(cfg: dict[str, Any]) -> dict[str, Any]:
         raise ConfigError("takes must be 1-8")
     if cfg["master"]["target"] not in MASTER_TARGETS:
         raise ConfigError(f"master.target must be one of {MASTER_TARGETS}")
+    lora = cfg.get("lora") or {}
+    if lora.get("name") is not None and not isinstance(lora["name"], str):
+        raise ConfigError("lora.name must be a LoRA file name or null")
+    if not 0.0 <= float(lora.get("strength", 1.0)) <= 2.0:
+        raise ConfigError("lora.strength must be 0-2")
     return cfg
 
 
