@@ -105,7 +105,7 @@
     "class_type": "KSamplerSelect",
     "_meta": {"title": "KSamplerSelect"},
     "inputs": {
-      "sampler_name": "res_multistep"
+      "sampler_name": "euler"
     }
   },
   "14": {
@@ -113,7 +113,7 @@
     "_meta": {"title": "BasicScheduler"},
     "inputs": {
       "model": ["10", 0],
-      "scheduler": "simple",
+      "scheduler": "beta",
       "steps": 20,
       "denoise": 1.0
     }
