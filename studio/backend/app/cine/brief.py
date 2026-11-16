@@ -12,7 +12,7 @@ import hashlib
 import re
 from typing import Any
 
-from h3ir.grid import Target
+from h3ir.grid import Target, ms_to_timestamp
 from h3ir.models import (AssetKind, CameraMove, DialogueLine, ManifestEntry, Mode, Plan, Role, ShotPlan,
                          SpeakerPlan, SubjectPlan)
 from h3ir.plan import retention_note
@@ -27,6 +27,9 @@ SUBJECT_KIND = {"character": "person", "product": "object", "prop": "object", "l
 DETERMINERS = ("A ", "An ", "The ")
 SPEAKS_RE = re.compile(r'@speaks[(]".*?"[)]', re.S)
 HANDLE_RE = re.compile(r"@([A-Za-z0-9][A-Za-z0-9_-]{0,31})")
+SENTENCE_START_RE = re.compile(r"((?:^|[.!?]\s+))(a|an|the)(?=\s)")
+CAMERA_AS_RE = re.compile(r"\bThe camera\b[^.!?]*?\s+as\s+([^.!?]*[.!?])")
+CAMERA_ONLY_RE = re.compile(r"\bThe camera\b[^.!?]*[.!?]")
 
 
 def _sentence(text: str) -> str:
@@ -35,6 +38,13 @@ def _sentence(text: str) -> str:
         return ""
     t = t[0].upper() + t[1:]
     return t if t.endswith((".", "!", "?", '"', ">")) else t + "."
+
+
+def _drop_camera_prose(text: str) -> str:
+    """'The camera holds steady as she sips.' -> 'She sips.'; a sentence only about the camera goes."""
+    out = CAMERA_AS_RE.sub(lambda m: m.group(1)[0].upper() + m.group(1)[1:], text)
+    out = re.sub(r"\s{2,}", " ", CAMERA_ONLY_RE.sub("", out)).strip()
+    return out or text
 
 
 def _lower_lead(text: str) -> str:
@@ -70,7 +80,9 @@ class _Namer:
         return f"{desc} with {details}" if details else desc
 
     def sub(self, text: str) -> str:
-        return HANDLE_RE.sub(lambda m: self.name(m.group(1)), SPEAKS_RE.sub("", text or "")).strip()
+        out = HANDLE_RE.sub(lambda m: self.name(m.group(1)), SPEAKS_RE.sub("", text or "")).strip()
+        # "@maya" opening a sentence becomes "the young woman"; keep the sentence capitalised
+        return SENTENCE_START_RE.sub(lambda m: m.group(1) + m.group(2).capitalize(), out)
 
 
 def _camera_sentence(movement_id: str) -> str:
@@ -100,13 +112,37 @@ def _lens_sentence(shot: dict[str, Any], look: dict[str, Any]) -> str:
     return _sentence(", ".join(bits)) if bits else ""
 
 
+FRAMING_DISTANCE = {"extreme_wide": 0, "wide": 1, "full": 2, "medium_wide": 3, "medium": 4, "medium_close": 5,
+                    "close": 6, "extreme_close": 7, "macro": 8}
+
+
+def _move_phrase(prev: str | None, framing_id: str | None, framing: str) -> str:
+    """How the camera travels into a beat's framing without cutting."""
+    a, b = FRAMING_DISTANCE.get(prev or ""), FRAMING_DISTANCE.get(framing_id or "")
+    if a is None or b is None:
+        return f"the camera glides around into {framing}"
+    if b > a:
+        return f"the camera moves in to {framing}"
+    if b < a:
+        return f"the camera eases back to {framing}"
+    return f"the camera drifts, holding {framing}"
+
+
 def shot_body(shot: dict[str, Any], namer: _Namer, look: dict[str, Any],
-              speakers: dict[str, SpeakerPlan], language: str, first: bool) -> str:
-    """Shot 1 opens on its framing; later shots open with H3's cut phrase ("the camera cuts to")."""
-    namer.new_shot()
+              speakers: dict[str, SpeakerPlan], language: str, first: bool, opening: str | None = None,
+              fresh: bool = True) -> str:
+    """Shot 1 opens on its framing; later shots open with H3's cut phrase ("the camera cuts to").
+    `opening` replaces that first sentence (continuous takes join beats with camera moves), and
+    fresh=False keeps subjects introduced by an earlier beat of the same shot short."""
+    if fresh:
+        namer.new_shot()
     framing = looklib.framing_phrase(shot.get("framing")) or "a new shot"
     action = namer.sub(shot.get("action") or "")
-    if not first:
+    if opening:
+        # the opening and the movement sentence own the camera in a continuous take
+        action = _drop_camera_prose(action)
+        parts = [_sentence(opening), _sentence(action)]
+    elif not first:
         parts = [f"The camera cuts to {framing}.", _sentence(action)]
     elif shot.get("continues"):
         parts = [f"The shot continues as {framing}.", _sentence(action)]
@@ -130,10 +166,13 @@ def shot_body(shot: dict[str, Any], namer: _Namer, look: dict[str, Any],
 
 def compile_brief(*, shots: list[dict[str, Any]], render_frames: int, lead_frames: int, width: int, height: int,
                   refs: list[dict[str, Any]], subjects: list[dict[str, Any]], look: dict[str, Any],
-                  audio: dict[str, Any], plan: dict[str, Any] | None, continuation: str = "") -> dict[str, Any]:
+                  audio: dict[str, Any], plan: dict[str, Any] | None, continuation: str = "",
+                  continuous: bool = False) -> dict[str, Any]:
     """`refs` come from the router in label order (images, videos, then audio); each has upload_id,
     kind, subject (handle or None), role and retention. `continuation` is 'tail' when the clip opens
-    on the previous take's frames and 'head' when it ends on the next one's."""
+    on the previous take's frames and 'head' when it ends on the next one's. `continuous` renders
+    the clip as a single [Shot 1] whose beats are joined by timed camera moves: every further
+    [Shot N] is a cut to H3."""
     plan = plan or {}
     by_handle = {s["handle"]: s for s in subjects}
     images = [r for r in refs if r["kind"] == "image"]
@@ -193,12 +232,31 @@ def compile_brief(*, shots: list[dict[str, Any]], render_frames: int, lead_frame
     total_ms = round(render_frames / FPS * 1000)
     lead_ms = round(lead_frames / FPS * 1000)
     plans: list[ShotPlan] = []
-    for i, shot in enumerate(shots):
+    language = audio.get("language") or "English"
+    if continuous and shots:
+        beats, seen = [], []
+        namer.new_shot()
+        for i, shot in enumerate(shots):
+            framing = looklib.framing_phrase(shot.get("framing")) or "a new framing"
+            if i == 0 and shot.get("continues"):
+                opening = f"The shot continues as {framing}"
+            elif i == 0 and lead_ms:
+                opening = f"The shot continues, and the camera moves into {framing}"
+            elif i == 0:
+                opening = None
+            else:
+                at = ms_to_timestamp(min(total_ms - 1, round(float(shot["startS"]) * 1000) + lead_ms))
+                opening = f"At {at}, in the same unbroken shot, " + _move_phrase(shots[i - 1].get("framing"),
+                                                                                  shot.get("framing"), framing)
+            beats.append(shot_body(shot, namer, look, speakers, language, first=True, opening=opening, fresh=False))
+            seen += [labels[h] for h in shot.get("subjects") or [] if h in labels and labels[h] not in seen]
+        plans.append(ShotPlan(n=1, start_ms=0, end_ms=total_ms, subjects=seen, body=" ".join(beats),
+                              word_target=120 * len(shots)))
+    for i, shot in enumerate([] if plans else shots):
         start = 0 if i == 0 else min(total_ms - 1, round(float(shot["startS"]) * 1000) + lead_ms)
         plans.append(ShotPlan(n=i + 1, start_ms=start, end_ms=total_ms,
                               subjects=[labels[h] for h in shot.get("subjects") or [] if h in labels],
-                              body=shot_body(shot, namer, look, speakers, audio.get("language") or "English",
-                                             first=i == 0)))
+                              body=shot_body(shot, namer, look, speakers, language, first=i == 0)))
     for a, b in zip(plans, plans[1:]):
         a.end_ms = b.start_ms
 
@@ -219,6 +277,8 @@ def compile_brief(*, shots: list[dict[str, Any]], render_frames: int, lead_frame
         summary = f"{summary} The target video opens on the exact moment the previous shot ends and continues it seamlessly.".strip()
     elif continuation == "head":
         summary = f"{summary} The target video ends on the exact moment the next shot begins.".strip()
+    if continuous:
+        summary = f"{summary} The whole video is one continuous, unbroken camera take.".strip()
     soundscape = audio.get("soundscape") or "auto"
     if soundscape == "auto":
         soundscape = plan.get("soundscape") or ""

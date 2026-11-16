@@ -228,6 +228,53 @@ def phase_seam(st: Studio, report: dict, assets: dict) -> None:
                       "seams": seams, "baseline_diff": baseline, "cut": str(cut)}
 
 
+def phase_continuous(st: Studio, report: dict, assets: dict) -> None:
+    """Continuity 'One take': an LLM-planned 20 s text-only scene of beats joined by camera moves, two
+    clips with clip 2 anchored on clip 1's tail. Expect no cuts inside the clips and a seam no rougher
+    than ordinary motion."""
+    b = st.req("POST", "/api/studio/projects", json={"name": "GPU test: one take"})
+    pid = b["project"]["id"]
+    st.req("PATCH", f"/api/studio/projects/{pid}", json={"config": {"takes": 1, "sampling": {"quality": "standard"}}})
+    st.req("POST", f"/api/studio/projects/{pid}/subjects", json={
+        "handle": "ava", "kind": "character", "descriptor": "a young woman", "details": "curly red hair, a yellow raincoat"})
+    s = st.req("POST", f"/api/studio/projects/{pid}/scenes", json={
+        "title": "Boardwalk", "durationS": 20,
+        "prompt": "@ava walks along a sunlit seaside boardwalk holding a paper coffee cup. She stops at the railing "
+                  "and looks out at the waves. She takes a slow sip, turns toward the camera and smiles, then "
+                  "starts walking again."})
+    sid = s["id"]
+    st.req("PATCH", f"/api/studio/scenes/{sid}", json={"configOverrides": {"clip": {"continuity": "continuous"}}})
+    s = st.req("POST", f"/api/studio/scenes/{sid}/plan", json={"method": "llm", "force": True})
+    clips = s["clips"]
+    assert len(clips) >= 2 and all(c["guides"] for c in clips[1:]), [(c["startS"], c["guides"]) for c in clips]
+    assert all("[Shot 2]" not in c["brief"] for c in clips), "a continuous clip has a cut"
+    s = st.req("POST", f"/api/studio/scenes/{sid}/render", json={})
+    s = st.wait(pid, sid, all_done, "one-take clips")
+    s, cut = stitch(st, pid, sid, "one_take")
+    seams = [x["atS"] for x in s["cuts"]["draft"]["seams"]]
+    inner = [t for c in s["clips"] for t in (c["startS"] + 2.0, c["startS"] + (c["endS"] - c["startS"]) / 2)]
+    baseline = [frame_diff(cut, t) for t in inner]
+    for i, at in enumerate(seams):
+        for dt in (-0.5, -0.04, 0.04, 0.5):
+            frame(cut, at + dt, OUT / f"onetake_seam{i}_{dt:+.2f}.png")
+    raw = []
+    for c in s["clips"]:
+        take = next(t for t in c["takes"] if t["id"] == c["selectedTake"])
+        raw.append(st.download(take["video_url"], OUT / f"onetake_clip{c['idx']}.mp4"))
+    report["continuous"] = {
+        "project": pid, "scene": sid,
+        "shots": [(x["startS"], x["framing"], x["movement"], x["action"][:120]) for x in s["shots"]],
+        "clips": [(c["startS"], c["endS"], c["renderFrames"], c["leadFrames"], c["keepStart"], c["keepEnd"], c["steps"])
+                  for c in s["clips"]],
+        "seams": [{"atS": at, "diff": frame_diff(cut, at)} for at in seams],
+        "baseline_diffs": baseline,
+        "cuts_detected": scene_cuts(cut),
+        "cuts_inside_clips": [scene_cuts(p) for p in raw],
+        "cut": str(cut),
+    }
+    print(json.dumps(report["continuous"], indent=1), flush=True)
+
+
 def phase_m2(st: Studio, report: dict, assets: dict) -> None:
     """The same character and product across three short scenes."""
     pid = cast_project(st, "GPU test: M2 consistency", assets)
@@ -285,10 +332,11 @@ def main() -> None:
     report = json.loads(REPORT.read_text()) if REPORT.exists() else {}
     phases = args.phase.split(",")
     assets = report.get("refs", {}).get("assets")
-    if "refs" in phases or not assets:
+    if "refs" in phases or (not assets and phases != ["continuous"]):
         assets = phase_refs(st, report)
         REPORT.write_text(json.dumps(report, indent=1))
-    for name, fn in (("m1", phase_m1), ("seam", phase_seam), ("m2", phase_m2), ("prequel", phase_prequel)):
+    for name, fn in (("m1", phase_m1), ("seam", phase_seam), ("m2", phase_m2), ("prequel", phase_prequel),
+                     ("continuous", phase_continuous)):
         if name in phases:
             print(f"== {name}", flush=True)
             fn(st, report, assets)

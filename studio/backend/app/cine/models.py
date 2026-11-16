@@ -13,6 +13,9 @@ TRAINED_MAX_FRAMES = 362
 ASPECTS = ("16:9", "9:16", "1:1", "4:3", "3:4", "21:9")
 POLICIES = ("auto", "fixed", "max")
 SEAMS = ("cut-only", "allow-in-shot")
+# cuts: shots are camera cuts and clips split at them. continuous: the scene is one unbroken take whose
+# shots are beats joined by camera moves, and every clip opens on the previous take's last frames.
+CONTINUITY = ("cuts", "continuous")
 TIERS = ("native", "draft")
 MASTER_TARGETS = ("none", "1080p", "2k")
 SUBJECT_KINDS = ("character", "product", "location", "prop", "style", "motion")
@@ -21,6 +24,10 @@ QUALITIES = ("fast", "standard", "high")
 # (text-only clip, clip with references or anchored frames). Fast on a text-only clip uses the
 # turbo LoRA at 8 steps; with references it stays off the LoRA, which barely applies them.
 QUALITY_STEPS = {"fast": (8, 12), "standard": (20, 25), "high": (30, 35)}
+
+
+def is_continuous(cfg: dict[str, Any]) -> bool:
+    return cfg["clip"].get("continuity") == "continuous"
 
 
 def sampling_plan(cfg: dict[str, Any], has_refs: bool, has_guides: bool) -> tuple[int, bool, str]:
@@ -44,6 +51,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "maxS": 15.083,
         "allowOutsideTrained": False,
         "seams": "cut-only",
+        "continuity": "cuts",
         "overlapFrames": 22,
         "maxChainDepth": 3,
     },
@@ -122,6 +130,8 @@ def validate_config(cfg: dict[str, Any]) -> dict[str, Any]:
         raise ConfigError(f"clip.policy must be one of {POLICIES}")
     if c["seams"] not in SEAMS:
         raise ConfigError(f"clip.seams must be one of {SEAMS}")
+    if c.get("continuity", "cuts") not in CONTINUITY:
+        raise ConfigError(f"clip.continuity must be one of {CONTINUITY}")
     for key in ("targetS", "minS", "maxS"):
         if not isinstance(c[key], (int, float)) or not 0.2 <= float(c[key]) <= 60:
             raise ConfigError(f"clip.{key} must be a number of seconds")

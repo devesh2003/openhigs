@@ -16,9 +16,9 @@ from . import clips as cliplib
 from . import look as looklib
 from . import shots as shotlib
 from .llm import LLMError
-from .models import (DEFAULT_AUDIO, DEFAULT_CONFIG, DEFAULT_LOOK, DIALOGUE_LANGUAGES, FPS, LOOK_FIELDS,
+from .models import (CONTINUITY, DEFAULT_AUDIO, DEFAULT_CONFIG, DEFAULT_LOOK, DIALOGUE_LANGUAGES, FPS, LOOK_FIELDS,
                      MASTER_TARGETS, POLICIES, QUALITIES, QUALITY_STEPS, SEAMS, SUBJECT_KINDS, TIERS, ASPECTS, ConfigError, clean_handle,
-                     deep_merge, new_project, new_scene, new_subject, prune_overrides, resolve_audio,
+                     deep_merge, is_continuous, new_project, new_scene, new_subject, prune_overrides, resolve_audio,
                      resolve_config, resolve_look, sampling_plan, validate_config)
 from .router import route
 from .sheets import sheet_maker
@@ -76,7 +76,7 @@ class CineService:
         return {
             "look": looklib.public_options(),
             "defaults": {"config": DEFAULT_CONFIG, "look": DEFAULT_LOOK, "audio": DEFAULT_AUDIO},
-            "aspects": list(ASPECTS), "policies": list(POLICIES), "seams": list(SEAMS), "tiers": list(TIERS),
+            "aspects": list(ASPECTS), "policies": list(POLICIES), "seams": list(SEAMS), "continuity": list(CONTINUITY), "tiers": list(TIERS),
             "masterTargets": list(MASTER_TARGETS), "subjectKinds": list(SUBJECT_KINDS),
             "languages": list(DIALOGUE_LANGUAGES), "grid": cliplib.grid_frames(), "fps": FPS,
             "costTable": cliplib.cost_table(),
@@ -341,7 +341,20 @@ class CineService:
 
     def _refresh_clips(self, sid: str) -> None:
         """Re-apply render settings (quality, steps, takes, aspect) to compiled clips without re-planning
-        their boundaries; clip-size changes still need a Compile."""
+        their boundaries; clip-size changes still need a Compile. Switching continuity changes which
+        joins are anchored, so it recompiles the scene."""
+        scene = self.store.scene(sid)
+        want = resolve_config(self.store.project(scene["project_id"]), scene)["clip"]["continuity"]
+        if scene.get("compiled") and scene.get("shots") and scene["compiled"].get("continuity", "cuts") != want:
+            try:
+                self._compile(sid, overwrite_custom=False)
+                return
+            except Conflict:
+                scene = self.store.scene(sid)
+                scene["warnings"] = ["Clips with hand-edited briefs were kept; compile to apply the new continuity."]
+                self.store.save_scene(scene)
+            except (StudioError, ConfigError) as e:
+                log.warning("could not recompile %s: %s", sid, e)
         for clip in self.store.clips(sid):
             try:
                 self._recompile_one(clip["id"])
@@ -387,13 +400,14 @@ class CineService:
                 warnings.append("Mock mode: shots planned by the built-in heuristic planner, not the LLM.")
             look = shotlib.effective_look(resolve_look(project, scene), project.get("resolvedLook") or {})
             audio = resolve_audio(project)
-            h = shotlib.plan_hash(scene, look, subjects, audio, method)
+            continuous = is_continuous(resolve_config(project, scene))
+            h = shotlib.plan_hash(scene, look, subjects, audio, method, continuous)
             if not force and scene.get("plan") and scene["plan"].get("hash") == h and scene.get("shots"):
                 return self.scene_api(scene, project)
             prev = [s for s in self.store.scenes(project["id"]) if s["idx"] == scene["idx"] - 1 and s.get("plan")]
             context = prev[0]["plan"].get("summary", "") if prev else ""
             try:
-                result = await shotlib.plan_scene(scene, look, subjects, audio, method, context)
+                result = await shotlib.plan_scene(scene, look, subjects, audio, method, context, continuous)
             except (shotlib.PlanError, LLMError) as e:
                 raise StudioError(str(e)) from e
             scene = self.store.scene(sid)
@@ -401,6 +415,7 @@ class CineService:
             scene["plan"] = {"hash": h, "method": result["method"], "at": result["at"],
                              "summary": result["summary"], "soundscape": result["soundscape"],
                              "music": result["music"], "tempo": result["tempo"],
+                             "continuity": "continuous" if continuous else "cuts",
                              "resolvedLook": result["resolvedLook"], "warnings": warnings + result["warnings"]}
             project = self.store.project(project["id"])
             resolved = dict(project.get("resolvedLook") or {})
@@ -456,12 +471,17 @@ class CineService:
             raise Conflict("Some clips have hand-edited briefs; recompiling replaces them.", custom)
 
         cfg = resolve_config(project, scene)
+        continuous = is_continuous(cfg)
+        if continuous:
+            # beats are not cuts, so a clip may end anywhere; every later clip carries the overlap
+            cfg = deep_merge(cfg, {"clip": {"seams": "allow-in-shot"}})
         duration = float(scene["durationS"])
         cuts = [float(s["startS"]) for s in scene["shots"][1:]]
         plan = cliplib.plan_clips(cuts, duration, cfg)
         overlap = int(cfg["clip"]["overlapFrames"])
         max_frames = cliplib.clip_grid(cfg)[-1]
-        if any(c["startsInShot"] and round((c["endS"] - c["startS"]) * FPS) + overlap > max_frames for c in plan):
+        if any((c["startsInShot"] or (continuous and k > 0)) and round((c["endS"] - c["startS"]) * FPS) + overlap > max_frames
+               for k, c in enumerate(plan)):
             # leave room for the anchored overlap at in-shot seams
             tighter = deep_merge(cfg, {"clip": {"maxS": max(cfg["clip"]["minS"], cfg["clip"]["maxS"] - overlap / FPS),
                                                 "targetS": min(cfg["clip"]["targetS"],
@@ -480,7 +500,13 @@ class CineService:
             ccfg = resolve_config(project, scene, clip)
             warnings: list[str] = []
             lead = 0
-            if span["startsInShot"] and k > 0:
+            if continuous and k > 0:
+                chain += 1
+                lead = int(ccfg["clip"]["overlapFrames"])
+                if chain == int(ccfg["clip"]["maxChainDepth"]) + 1:
+                    warnings.append(f"This continuous take is {chain} clips deep (past clip.maxChainDepth "
+                                    f"{ccfg['clip']['maxChainDepth']}); picture quality can drift along long chains.")
+            elif span["startsInShot"] and k > 0:
                 chain += 1
                 if chain > int(ccfg["clip"]["maxChainDepth"]):
                     warnings.append(f"In-shot chain reached clip.maxChainDepth ({ccfg['clip']['maxChainDepth']}); "
@@ -518,7 +544,8 @@ class CineService:
             self.store.save_clip(ext)
         scene = self.store.scene(sid)
         scene["sequence"] = self._sequence(new_docs, [self.store.clip(e) for e in alive - keep])
-        scene["compiled"] = {"at": time.time(), "hash": _sig([c["renderSig"] for c in new_docs])}
+        scene["compiled"] = {"at": time.time(), "hash": _sig([c["renderSig"] for c in new_docs]),
+                             "continuity": cfg["clip"]["continuity"]}
         scene["warnings"] = []
         self.store.save_scene(scene)
 
@@ -567,7 +594,8 @@ class CineService:
         compiled = brieflib.compile_brief(
             shots=local, render_frames=render, lead_frames=lead if kind != "prequel" else 0, width=width,
             height=height, refs=refs, subjects=ctx["subjects"], look=ctx["look"], audio=ctx["audio"],
-            plan=scene.get("plan"), continuation="tail" if (lead and kind != "prequel") else ("head" if kind == "prequel" else ""))
+            plan=scene.get("plan"), continuation="tail" if (lead and kind != "prequel") else ("head" if kind == "prequel" else ""),
+            continuous=is_continuous(ccfg))
         steps, turbo, quality = sampling_plan(ccfg, bool(refs), bool(lead))
         if quality == "fast" and not turbo and not ccfg["sampling"].get("steps"):
             warnings.append(f"Fast quality: {steps} steps without the turbo LoRA, which barely applies references "
@@ -760,14 +788,26 @@ class CineService:
             raise StudioError("Compile the scene first.")
         project = self.store.project(scene["project_id"])
         chosen = clip_ids or scene["sequence"]
+        fresh: set[str] = set()
         for cid in scene["sequence"]:
             if cid not in chosen:
                 continue
             clip = self.store.clip(cid)
             if any(t.status in ACTIVE for t in self.takes_of(cid)):
+                fresh.add(cid)
                 continue
-            n = int(takes or resolve_config(project, scene, clip)["takes"])
-            self._enqueue_takes(clip, max(1, min(8, n)), scene)
+            n = max(1, min(8, int(takes or resolve_config(project, scene, clip)["takes"])))
+            src_id = (clip.get("guides") or [{}])[0].get("clip_id")
+            if src_id in fresh:
+                # Continue from the take being rendered now, not an older selection of that clip.
+                src = self.store.clip(src_id)
+                src["adoptNext"] = True
+                self.store.save_clip(src)
+                clip.update({"pendingTakes": n, "waitingFor": src_id, "adoptNext": True})
+                self.store.save_clip(clip)
+            else:
+                self._enqueue_takes(clip, n, scene)
+            fresh.add(cid)
         self.notify(project["id"], sid)
         return self.scene_api(self.store.scene(sid))
 
@@ -785,7 +825,11 @@ class CineService:
         except NotFound:
             return
         if job.kind == "clip" and job.status == "done":
-            if not clip.get("selectedTake") or self.jobs.jobs.get(clip["selectedTake"]) is None:
+            if clip.get("adoptNext"):
+                clip["adoptNext"] = False
+                self._select_take(clip, job.id)
+                self.store.save_clip(clip)
+            elif not clip.get("selectedTake") or self.jobs.jobs.get(clip["selectedTake"]) is None:
                 clip["selectedTake"] = job.id
                 self.store.save_clip(clip)
             self._release_dependents(clip)

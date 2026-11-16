@@ -6,6 +6,8 @@ import type { Asset, Job } from '../api'
 export type Aspect = '16:9' | '9:16' | '1:1' | '4:3' | '3:4' | '21:9'
 export type Policy = 'auto' | 'fixed' | 'max'
 export type SeamMode = 'cut-only' | 'allow-in-shot'
+/** cuts: shots are camera cuts. continuous: one unbroken take; every clip continues the previous take. */
+export type Continuity = 'cuts' | 'continuous'
 export type Tier = 'native' | 'draft'
 export type MasterTarget = 'none' | '1080p' | '2k'
 export type Quality = 'fast' | 'standard' | 'high'
@@ -27,6 +29,7 @@ export interface GenConfig {
     maxS: number
     allowOutsideTrained: boolean
     seams: SeamMode
+    continuity: Continuity
     overlapFrames: number
     maxChainDepth: number
   }
@@ -81,6 +84,7 @@ export interface StudioOptions {
   aspects: Aspect[]
   policies: Policy[]
   seams: SeamMode[]
+  continuity?: Continuity[]
   tiers: Tier[]
   masterTargets: MasterTarget[]
   subjectKinds: SubjectKind[]
@@ -153,6 +157,7 @@ export interface PlanMeta {
   soundscape: string
   music: string
   tempo: string
+  continuity?: Continuity // what the shots were planned for; older plans are 'cuts'
   resolvedLook: Partial<Record<LookField, string>>
   warnings: string[]
 }

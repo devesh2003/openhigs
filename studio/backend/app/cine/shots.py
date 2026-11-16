@@ -43,10 +43,11 @@ def effective_look(look: dict[str, Any], resolved: dict[str, Any]) -> dict[str, 
 
 
 def plan_hash(scene: dict[str, Any], look: dict[str, Any], subjects: list[dict[str, Any]],
-              audio: dict[str, Any], method: str) -> str:
+              audio: dict[str, Any], method: str, continuous: bool = False) -> str:
     payload = {
         "v": PLANNER_VERSION, "method": method, "prompt": scene.get("prompt", ""),
         "duration": round(float(scene["durationS"]), 3), "look": look, "audio": audio,
+        **({"continuous": True} if continuous else {}),
         "subjects": [(s["handle"], s["kind"], s.get("descriptor"), s.get("details")) for s in subjects],
     }
     return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()[:16]
@@ -114,13 +115,25 @@ Write a shot list for the scene. Rules:
 - music: one sentence describing a score that suits the scene, or "N/A" when music is off.
 - look: for each field listed as auto, choose the option that best serves the scene."""
 
+CONTINUOUS_RULES = """This scene is ONE CONTINUOUS TAKE. These rules override the ones above where they differ:
+- The camera never cuts. Each item in `shots` is a beat of the same unbroken shot, and the camera travels from one beat's framing into the next through the beat's movement. Step between neighbouring framings (wide to medium_wide, medium to medium_close) and pick the movement that gets there: push_in or creep_in to go closer, pull_out to go wider, arc or truck to change side, static to hold.
+- Beats last 4-8 s, never under 3 s.
+- Each beat's action opens in exactly the state the previous beat ended: same place, pose, wardrobe, props, light and time. Begin with how the previous beat left things, then move the action forward. The action only progresses; it never restarts or repeats an earlier moment.
+- One location, continuous time, no time jumps."""
+CONTINUOUS_MIN_HOLD = 3.0
+CONTINUOUS_HOLD = 6.0
+CONTINUOUS_FRAMINGS = ("wide", "medium_wide", "medium", "medium_close", "close", "medium_close", "medium", "medium_wide")
+
 
 def _user_prompt(scene: dict[str, Any], look: dict[str, Any], subjects: list[dict[str, Any]],
-                 audio: dict[str, Any], auto_fields: list[str], context: str) -> str:
+                 audio: dict[str, Any], auto_fields: list[str], context: str, continuous: bool = False) -> str:
     lib = looklib.library()
     duration = float(scene["durationS"])
     tempo = looklib.tempo(look)
-    if tempo is None:
+    if continuous:
+        tempo_line = (f"Tempo: one continuous take with no cuts; beats of {CONTINUOUS_MIN_HOLD + 1:g}-8 s, "
+                      f"never shorter than {CONTINUOUS_MIN_HOLD:g} s.")
+    elif tempo is None:
         tempo_line = "Tempo: choose it (calm 4-6 s holds, dynamic 2-3 s, chaotic 1.2-1.8 s, or a single shot)."
     elif tempo["id"] == "single":
         tempo_line = "Tempo: single shot. Write exactly one shot covering the whole scene."
@@ -181,12 +194,14 @@ def _sentences(text: str) -> list[tuple[str, list[str]]]:
 
 
 def heuristic_plan(scene: dict[str, Any], look: dict[str, Any], subjects: list[dict[str, Any]],
-                   audio: dict[str, Any], auto_fields: list[str]) -> dict[str, Any]:
+                   audio: dict[str, Any], auto_fields: list[str], continuous: bool = False) -> dict[str, Any]:
     duration = float(scene["durationS"])
     resolved = {f: HEURISTIC_LOOK[f] for f in auto_fields}
     tempo = looklib.tempo({**look, **resolved}) or looklib.option("tempo", "dynamic")
     if tempo["id"] == "single":
         n = 1
+    elif continuous:
+        n = max(1, round(duration / CONTINUOUS_HOLD))
     else:
         hold = sum(tempo["typical"]) / 2
         n = max(1, round(duration / hold))
@@ -197,9 +212,15 @@ def heuristic_plan(scene: dict[str, Any], look: dict[str, Any], subjects: list[d
     for i in range(n):
         action, said = sents[i % len(sents)]
         in_shot = [h for h in mentions(action) if h in known] or known[:1]
+        if continuous:
+            framing = CONTINUOUS_FRAMINGS[i % len(CONTINUOUS_FRAMINGS)]
+            closer = 1 <= i % len(CONTINUOUS_FRAMINGS) <= 4
+            movement = "static" if i == 0 else ("push_in" if closer else "pull_out")
+        else:
+            framing, movement = FRAMING_CYCLE[i % len(FRAMING_CYCLE)], MOVEMENT_CYCLE[i % len(MOVEMENT_CYCLE)]
         shots.append({
-            "startS": duration * i / n, "framing": FRAMING_CYCLE[i % len(FRAMING_CYCLE)],
-            "movement": MOVEMENT_CYCLE[i % len(MOVEMENT_CYCLE)], "subjects": in_shot, "action": action,
+            "startS": duration * i / n, "framing": framing,
+            "movement": movement, "subjects": in_shot, "action": action,
             "performance": [], "sound": "",
             "dialogue": [{"speaker": in_shot[0] if in_shot else "", "line": ln, "delivery": ""}
                          for ln in said] if i < len(sents) else [],
@@ -219,7 +240,7 @@ def _snap(t: float) -> float:
 
 
 def normalize(raw: dict[str, Any], scene: dict[str, Any], look: dict[str, Any],
-              subjects: list[dict[str, Any]], auto_fields: list[str]) -> dict[str, Any]:
+              subjects: list[dict[str, Any]], auto_fields: list[str], continuous: bool = False) -> dict[str, Any]:
     duration = float(scene["durationS"])
     known = {s["handle"] for s in subjects}
     characters = [s["handle"] for s in subjects if s["kind"] == "character"]
@@ -235,6 +256,8 @@ def normalize(raw: dict[str, Any], scene: dict[str, Any], look: dict[str, Any],
         resolved[f] = v if v in {o["id"] for o in lib.get(f, [])} else HEURISTIC_LOOK[f]
     tempo = looklib.tempo({**look, **resolved})
     min_hold = max(FLOOR_HOLD, float(tempo["min"])) if tempo and tempo["id"] != "single" else FLOOR_HOLD
+    if continuous:
+        min_hold = max(FLOOR_HOLD, CONTINUOUS_MIN_HOLD)
     if min_hold > duration:
         min_hold = duration
 
@@ -273,7 +296,7 @@ def normalize(raw: dict[str, Any], scene: dict[str, Any], look: dict[str, Any],
         })
     if not shots:
         raise PlanError("The planner returned no usable shots.")
-    if len(shots) > max(1, int(duration / 60 * MAX_SHOTS_PER_MINUTE) + 1):
+    if not continuous and len(shots) > max(1, int(duration / 60 * MAX_SHOTS_PER_MINUTE) + 1):
         warnings.append("The plan has an unusually high cut count for its length.")
 
     _place_dialogue(shots, scene.get("prompt", ""), known, characters, warnings)
@@ -331,8 +354,9 @@ def _place_dialogue(shots: list[dict[str, Any]], prompt: str, known: set[str], c
 # ---------------------------------------------------------------- entry point
 
 async def plan_scene(scene: dict[str, Any], look: dict[str, Any], subjects: list[dict[str, Any]],
-                     audio: dict[str, Any], method: str, context: str = "") -> dict[str, Any]:
-    """`look` is the scene's effective look with earlier project resolutions already applied."""
+                     audio: dict[str, Any], method: str, context: str = "", continuous: bool = False) -> dict[str, Any]:
+    """`look` is the scene's effective look with earlier project resolutions already applied.
+    `continuous` plans one unbroken take: the shots are beats joined by camera moves, not cuts."""
     if float(scene.get("durationS") or 0) <= 0:
         raise PlanError("Set a scene duration first.")
     if not (scene.get("prompt") or "").strip():
@@ -341,11 +365,12 @@ async def plan_scene(scene: dict[str, Any], look: dict[str, Any], subjects: list
     relevant = [s for s in subjects if s["handle"] in used or s.get("pinned")] or subjects
     auto_fields = [f for f in LOOK_FIELDS if look.get(f) == "auto"]
     if method == "llm":
-        raw = await chat_json(SYSTEM, _user_prompt(scene, look, relevant, audio, auto_fields, context),
+        system = f"{SYSTEM}\n\n{CONTINUOUS_RULES}" if continuous else SYSTEM
+        raw = await chat_json(system, _user_prompt(scene, look, relevant, audio, auto_fields, context, continuous),
                               _schema([s["handle"] for s in relevant], auto_fields), name="shot_plan")
     else:
-        raw = heuristic_plan(scene, look, relevant, audio, auto_fields)
-    out = normalize(raw, scene, look, relevant, auto_fields)
+        raw = heuristic_plan(scene, look, relevant, audio, auto_fields, continuous)
+    out = normalize(raw, scene, look, relevant, auto_fields, continuous)
     if audio.get("music") == "none":
         out["music"] = "N/A"
     out["method"] = method

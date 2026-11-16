@@ -4,7 +4,7 @@ import { DeleteButton } from '../components/JobControls'
 import { cn } from '../lib/utils'
 import type { CompileConflict } from './api'
 import { LOOK_LABEL, minutes, optionLabel, sec } from './lib'
-import type { LookField, ProjectBundle, Quality, Scene, StudioOptions } from './types'
+import type { Continuity, LookField, ProjectBundle, Quality, Scene, StudioOptions } from './types'
 import type { StudioApi } from './useStudio'
 import { Btn, Notes, NumberField, Seg, TextField } from './ui'
 
@@ -32,6 +32,45 @@ export function clipSummary(scene: Scene, fps: number): string | null {
   const hi = Math.max(...lens)
   const size = Math.abs(hi - lo) < 0.05 ? `${sec(lo)} s` : `${sec(lo)}–${sec(hi)} s`
   return `${word}: ${scenic.length} clip${scenic.length === 1 ? '' : 's'} of ${size}`
+}
+
+/** Cuts vs one continuous take (scene-level override). */
+function ContinuitySetting({ studio, scene, onReplan }: { studio: StudioApi; scene: Scene; onReplan: () => void }) {
+  const value = scene.effective.config.clip.continuity ?? 'cuts'
+  const plannedFor = scene.plan?.continuity ?? 'cuts'
+  const mismatch = scene.shots.length > 0 && !!scene.plan && plannedFor !== value
+  return (
+    <div className="mt-3 flex flex-wrap items-center gap-2 max-lg:gap-2.5">
+      <span className="text-[11px] font-medium tracking-wide text-white/40 uppercase max-lg:w-full max-lg:text-[11.5px]">Flow</span>
+      <Seg<Continuity>
+        ariaLabel="Scene continuity"
+        className="w-[230px] max-lg:w-full"
+        value={value}
+        onChange={(c) => void studio.patchScene(scene.id, { configOverrides: { clip: { continuity: c } } })}
+        options={[
+          { value: 'cuts', label: 'Cuts', title: 'Shots are camera cuts; clips split at cuts and start fresh' },
+          { value: 'continuous', label: 'One take', title: 'One unbroken take: the camera moves between beats and every clip continues the last frames of the previous one' },
+        ]}
+      />
+      <span className="text-[11px] leading-snug text-white/40 max-lg:text-[12px]">
+        {value === 'continuous'
+          ? 'Each clip picks up from the last frames of the previous take, so motion carries across clips.'
+          : 'Each clip starts fresh at a camera cut.'}
+      </span>
+      {mismatch && (
+        <div className="flex w-full flex-wrap items-center gap-2 rounded-lg border border-amber-300/20 bg-amber-300/[0.06] px-2.5 py-1.5 text-[11.5px] text-amber-100/80 max-lg:text-[12.5px]">
+          <span className="min-w-0 flex-1">
+            {value === 'continuous'
+              ? 'These shots were written as separate cuts. Re-plan so each beat picks up where the last one ends.'
+              : 'These shots were written as one take. Re-plan for a cut-based shot list.'}
+          </span>
+          <Btn className="max-lg:w-full" icon={<ListOrdered className="size-3.5" />} busy={studio.isBusy(`plan:${scene.id}`)} onClick={onReplan}>
+            Re-plan shots
+          </Btn>
+        </div>
+      )}
+    </div>
+  )
 }
 
 /** Quality and takes for this scene's renders, beside the Render button (scene-level overrides). */
@@ -203,6 +242,14 @@ export function SceneEditor({
         </div>
       </div>
 
+      <ContinuitySetting
+        studio={studio}
+        scene={scene}
+        onReplan={async () => {
+          await flush()
+          void studio.planScene(scene.id, method, true)
+        }}
+      />
       <RenderSettings studio={studio} scene={scene} />
 
       <div className="mt-3 flex flex-wrap items-center gap-2">

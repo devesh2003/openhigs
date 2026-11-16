@@ -121,6 +121,35 @@ class BriefTest(unittest.TestCase):
         bad = [dict(SHOTS[0], action="@maya walks with no umbrella."), SHOTS[1]]
         self.assertTrue(self.compile(shots=bad)["warnings"])
 
+    def test_continuous_is_one_shot_with_moves(self):
+        beats = [dict(SHOTS[0]), dict(SHOTS[1], framing="close", startS=4.0, subjects=["maya"],
+                                       action="@maya lifts her glass toward the skyline.")]
+        out = self.compile(shots=beats, render_frames=192, lead_frames=22, continuation="tail", continuous=True)
+        text = out["text"]
+        self.assertIn("[Shot 1]", text)
+        self.assertNotIn("[Shot 2]", text)
+        self.assertNotIn("cuts to", text)
+        self.assertIn("The shot continues, and the camera moves into a wide shot.", text)
+        self.assertIn("At 00:04.917, in the same unbroken shot, the camera moves in to a close-up.", text)
+        self.assertIn("one continuous, unbroken camera take", text)
+        self.assertIn("lifts her glass", text)  # the long merged body is not trimmed
+        self.assertIn("<d>[English] We only get one shot.</d>", text)
+        self.assertFalse([f for f in out["findings"] if f.startswith("ERROR")])
+
+    def test_continuous_drops_competing_camera_prose(self):
+        beats = [dict(SHOTS[0]), dict(SHOTS[1], framing="close", startS=4.0, subjects=["maya"],
+                                       action="The camera holds steady as @maya lifts her glass. The camera tracks her.")]
+        text = self.compile(shots=beats, refs=[], continuous=True)["text"]
+        self.assertIn("close-up. The young woman lifts her glass.", text)
+        self.assertNotIn("The camera holds steady", text)
+        self.assertNotIn("tracks her", text)
+
+    def test_continuous_first_clip_and_pull_back(self):
+        beats = [dict(SHOTS[0], framing="close"), dict(SHOTS[1], framing="wide", startS=4.0)]
+        text = self.compile(shots=beats, continuous=True)["text"]
+        self.assertIn("in a close-up", text.lower())
+        self.assertIn("the camera eases back to a wide shot", text)
+
 
 class PlannerTest(unittest.TestCase):
     scene = {"title": "t", "durationS": 12.0,
@@ -150,6 +179,21 @@ class PlannerTest(unittest.TestCase):
         self.assertTrue(all(v for v in out["resolvedLook"].values()))
         plan = clips.plan_clips([s["startS"] for s in out["shots"][1:]], 12.0, models.resolve_config({}))
         self.assertEqual(len(plan), 1)
+
+    def test_continuous_beats_hold_and_hash(self):
+        scene = {"title": "t", "durationS": 30.0,
+                 "prompt": "@maya enters. @maya crosses the room. @maya sits. @maya looks up. @maya smiles."}
+        lk = {**models.DEFAULT_LOOK, "tempo": "chaotic"}
+        out = asyncio.run(shots.plan_scene(scene, lk, SUBJECTS, models.DEFAULT_AUDIO, "heuristic", continuous=True))
+        starts = [s["startS"] for s in out["shots"]]
+        self.assertTrue(all(b - a >= shots.CONTINUOUS_MIN_HOLD - 1e-6 for a, b in zip(starts, starts[1:])))
+        self.assertEqual(out["shots"][1]["movement"], "push_in")
+        self.assertNotEqual(shots.plan_hash(scene, lk, SUBJECTS, models.DEFAULT_AUDIO, "llm"),
+                            shots.plan_hash(scene, lk, SUBJECTS, models.DEFAULT_AUDIO, "llm", True))
+
+    def test_continuity_validated(self):
+        with self.assertRaises(models.ConfigError):
+            models.resolve_config({"config": {"clip": {"continuity": "oner"}}})
 
 
 if __name__ == "__main__":

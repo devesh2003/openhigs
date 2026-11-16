@@ -140,9 +140,24 @@ function ClipSizeTab({ studio, scene, clip }: { studio: StudioApi; scene: Scene 
         </Field>
       </div>
       <CostHint options={options} targetS={targetFrames ? targetFrames / options.fps : cfg.clip.targetS} />
-      <Field label="Seams" {...field(['clip', 'seams'])}>
-        <Seg ariaLabel="Seams" value={cfg.clip.seams} onChange={(s) => apply(['clip', 'seams'], s)} options={seamsOpts} />
+      <Field label="Flow" {...field(['clip', 'continuity'])}>
+        <Seg
+          ariaLabel="Continuity"
+          value={cfg.clip.continuity ?? 'cuts'}
+          onChange={(c) => apply(['clip', 'continuity'], c)}
+          options={(options.continuity ?? ['cuts', 'continuous']).map((c) => ({ value: c, label: c === 'cuts' ? 'Cuts' : 'One take' }))}
+        />
+        <p className="mt-1 text-[10.5px] leading-snug text-white/35">
+          {cfg.clip.continuity === 'continuous'
+            ? 'One unbroken take: every clip opens on the previous take’s last frames and the camera moves between beats.'
+            : 'Shots are camera cuts; clips split at cuts and start fresh.'}
+        </p>
       </Field>
+      {cfg.clip.continuity !== 'continuous' && (
+        <Field label="Seams" {...field(['clip', 'seams'])}>
+          <Seg ariaLabel="Seams" value={cfg.clip.seams} onChange={(s) => apply(['clip', 'seams'], s)} options={seamsOpts} />
+        </Field>
+      )}
       <div className="grid grid-cols-2 gap-2 max-sm:grid-cols-1">
         <Field label="Overlap frames" {...field(['clip', 'overlapFrames'])}>
           <Seg
