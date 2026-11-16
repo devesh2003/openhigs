@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Brush, Eraser, Film, ImagePlus, Loader2, Pause, Play, RotateCcw, Sparkles, X } from 'lucide-react'
+import { Brush, Eraser, Film, ImagePlus, Layers, Loader2, Pause, Play, RotateCcw, Sparkles, X } from 'lucide-react'
 import { inpaintApi, lookupUpload, type Asset, type Config, type Job, type QualityId, type Resolution } from '../api'
 import type { PickAssets } from '../cine/LibraryPanel'
 import type { ClientJob } from '../hooks/useJobs'
@@ -125,6 +125,7 @@ export function InpaintView({ config, jobs, versions, loading, loadError, onPick
   const [brush, setBrush] = useState(48)
   const [erase, setErase] = useState(false)
   const [painted, setPainted] = useState(false)
+  const [ghost, setGhost] = useState(true)
   const [ready, setReady] = useState(false)
   const [playing, setPlaying] = useState(false)
   const [submitting, setSubmitting] = useState(false)
@@ -288,6 +289,13 @@ export function InpaintView({ config, jobs, versions, loading, loadError, onPick
                       }
                     }}
                   />
+                  {ready && ghost && !playing && (
+                    <img
+                      src={`/api/inpaint/trail?video=${encodeURIComponent(source.id)}&start=${range[0].toFixed(2)}&end=${range[1].toFixed(2)}`}
+                      alt=""
+                      className="pointer-events-none absolute inset-0 size-full object-cover"
+                    />
+                  )}
                   {ready && (
                     <MaskCanvas video={videoRef.current} brush={brush} erase={erase} hidden={playing} canvasRef={canvasRef} onChange={setPainted} />
                   )}
@@ -302,6 +310,14 @@ export function InpaintView({ config, jobs, versions, loading, loadError, onPick
                   <button type="button" className={btn} onClick={clearMask}>
                     <RotateCcw className="size-3.5" /> Clear
                   </button>
+                  <button
+                    type="button"
+                    className={cn(btn, ghost && 'border-accent/50 text-accent')}
+                    title="Overlay every frame of the selection so you can paint over the whole movement"
+                    onClick={() => setGhost((g) => !g)}
+                  >
+                    <Layers className="size-3.5" /> Movement
+                  </button>
                   <button type="button" className={btn} onClick={togglePlay}>
                     {playing ? <Pause className="size-3.5" /> : <Play className="size-3.5" />} {playing ? 'Pause' : 'Play selection'}
                   </button>
@@ -314,8 +330,8 @@ export function InpaintView({ config, jobs, versions, loading, loadError, onPick
                   <input type="range" min={8} max={160} value={brush} onChange={(e) => setBrush(Number(e.target.value))} className="flex-1 accent-[var(--color-accent)]" aria-label="Brush size" />
                 </label>
                 <p className="text-[11px] leading-snug text-white/35">
-                  Paint over everything that should change, including where it moves during the selection: the painted area stays
-                  fixed for the whole clip.
+                  Paint over everything that should change. The painted area stays fixed for the whole selection, so with
+                  Movement on (every frame overlaid) cover the whole path the person or object moves through.
                 </p>
               </div>
             )}

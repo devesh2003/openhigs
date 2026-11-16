@@ -19,7 +19,7 @@ from . import look as looklib
 from .llm import chat_json
 from .models import FPS, LOOK_FIELDS, locked_lines, mentions
 
-PLANNER_VERSION = "1"
+PLANNER_VERSION = "2"
 FLOOR_HOLD = 1.2  # OpenH3-IR's minimum shot hold
 MAX_SHOTS_PER_MINUTE = 50
 
@@ -105,6 +105,7 @@ def _schema(handles: list[str], auto_fields: list[str]) -> dict[str, Any]:
 SYSTEM = """You are a feature-film director and first AD planning one scene for MiniMax H3, a text-to-video model that renders picture and sound together.
 
 Write a shot list for the scene. Rules:
+- The scene description is the brief you must deliver. Every action, beat and instruction in it appears in some shot, in the order the user wrote it ("then", "after", "finally"), at the moment it is asked for: a camera move or framing the user names (a slow push in, a close up at the end, an overhead shot) becomes that shot's framing/movement; wardrobe, props, setting, counts and who does what are kept exactly. Never drop, merge away or reorder something the user asked for, and never swap who does it.
 - Shots are contiguous: shot 1 starts at 0.0 and each later shot starts where the previous one ends. The last shot ends at the scene duration. Respect the tempo's hold lengths.
 - framing and movement come from the allowed lists only. Vary them shot to shot so the edit has rhythm and every shot shows something new (new side, distance, state or reveal). Never describe camera movement inside `action`; the movement field carries it.
 - action: 2-4 present-tense sentences (about 40-80 words) of concrete visible action, setting, light, texture and motion for that shot. Refer to subjects only as @handle (e.g. "@maya pushes the door open"). Phrase everything positively: describe what is there, never "no X" or "without X".

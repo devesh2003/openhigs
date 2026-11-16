@@ -599,6 +599,28 @@ async def inpaint_job(req: InpaintRequest):
     return {"jobs": [state.jobs.to_api(job)]}
 
 
+@app.get("/api/inpaint/trail")
+async def inpaint_trail(video: str, start: float = 0, end: float = 0):
+    """Every frame of the selection averaged into one still: the ghost of everything that moves, to paint over."""
+    up = _get_upload(video)
+    if up["kind"] != "video":
+        raise HTTPException(400, "Not a video.")
+    start = max(0.0, start)
+    length = max(0.5, min(15.0, (end or start + 5) - start))
+    out = config.WORK_DIR / "trails" / f"{up['id']}_{start:.2f}_{length:.2f}.jpg"
+    if not out.exists():
+        out.parent.mkdir(parents=True, exist_ok=True)
+        n = max(2, min(40, int(length * 3)))
+        try:
+            await media.run([config.FFMPEG, "-y", "-v", "error", "-ss", f"{start:.3f}", "-t", f"{length:.3f}",
+                             "-i", str(config.UPLOADS_DIR / f"{up['id']}.{up['ext']}"), "-an",
+                             "-vf", f"fps={n / length:.4f},tmix=frames={n}", "-update", "1", "-q:v", "3", str(out)],
+                            timeout=120)
+        except Exception as e:
+            raise HTTPException(500, f"Could not build the movement preview: {e}")
+    return FileResponse(out, media_type="image/jpeg")
+
+
 @app.post("/api/jobs/{job_id}/again")
 async def again(job_id: str):
     """The same draft or inpaint once more with a new seed."""
