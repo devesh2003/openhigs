@@ -124,6 +124,11 @@ async def create_project(body: NameBody):
     return svc().create_project(body.name)
 
 
+@router.post("/projects/{pid}/clone")
+async def clone_project(pid: str, body: NameBody):
+    return guard(svc().clone_project, pid, body.name)
+
+
 @router.get("/projects/{pid}")
 async def get_project(pid: str):
     return guard(svc().bundle, pid)

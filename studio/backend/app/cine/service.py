@@ -2,11 +2,14 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import hashlib
 import json
 import logging
+import os
 import random
 import re
+import shutil
 import time
 from typing import Any, Callable
 
@@ -202,6 +205,108 @@ class CineService:
         name = (name or "").strip()[:80] or "Untitled project"
         p = self.store.save_project(new_project(new_id("p"), name))
         return self.bundle(p["id"])
+
+    def clone_project(self, pid: str, name: str = "") -> dict[str, Any]:
+        """Deep-clone a project (subjects, scenes, compiled clips, finished takes, and scene cuts)
+        into a standalone Studio project so QA fixes or alternate cuts leave the base project intact."""
+        src_proj = self.store.project(pid)
+        now = time.time()
+        new_pid = new_id("p")
+        dst_proj = copy.deepcopy(src_proj)
+        dst_proj.update({"id": new_pid, "name": (name or f"{src_proj['name']}-qa").strip()[:80],
+                         "created_at": now, "updated_at": now})
+        self.store.save_project(dst_proj)
+
+        for s in self.store.subjects(pid):
+            ns = copy.deepcopy(s)
+            ns.update({"id": new_id("s"), "project_id": new_pid, "created_at": now, "updated_at": now})
+            self.store.save_subject(ns)
+
+        src_scenes = self.store.scenes(pid)
+        scene_map = {sc["id"]: new_id("sc") for sc in src_scenes}
+        clip_map: dict[str, str] = {}
+        take_map: dict[str, str] = {}
+        src_clips_by_scene: dict[str, list[dict[str, Any]]] = {}
+
+        for sc in src_scenes:
+            c_list = self.store.clips(sc["id"])
+            src_clips_by_scene[sc["id"]] = c_list
+            for c in c_list:
+                clip_map[c["id"]] = new_id("c")
+                for j in self.takes_of(c["id"]):
+                    if j.status == "done":
+                        take_map[j.id] = new_id("j")
+
+        def _link_or_copy(src_file: Any, dst_file: Any) -> bool:
+            if not src_file.exists():
+                return False
+            dst_file.unlink(missing_ok=True)
+            try:
+                os.link(src_file, dst_file)
+            except OSError:
+                shutil.copy2(src_file, dst_file)
+            return True
+
+        for sc in src_scenes:
+            new_sid = scene_map[sc["id"]]
+            for c in src_clips_by_scene[sc["id"]]:
+                new_cid = clip_map[c["id"]]
+                for old_j in self.takes_of(c["id"]):
+                    if old_j.id not in take_map:
+                        continue
+                    new_tid = take_map[old_j.id]
+                    has_mp4 = _link_or_copy(config.OUTPUTS_DIR / f"{old_j.id}.mp4",
+                                            config.OUTPUTS_DIR / f"{new_tid}.mp4")
+                    has_jpg = _link_or_copy(config.OUTPUTS_DIR / f"{old_j.id}.jpg",
+                                            config.OUTPUTS_DIR / f"{new_tid}.jpg")
+                    nj = copy.deepcopy(old_j)
+                    nj.id = new_tid
+                    if has_mp4:
+                        nj.video_url = f"/media/outputs/{new_tid}.mp4"
+                    if has_jpg:
+                        nj.thumb_url = f"/media/outputs/{new_tid}.jpg"
+                    nj.params = {**(old_j.params or {}), "clip_id": new_cid}
+                    nx = copy.deepcopy(old_j.extra or {})
+                    nx.update({"clip_id": new_cid, "scene_id": new_sid, "project_id": new_pid})
+                    if nx.get("guide_take") in take_map:
+                        nx["guide_take"] = take_map[nx["guide_take"]]
+                    nj.extra = nx
+                    self.jobs.jobs[new_tid] = nj
+                    self.db.save_job(nj.to_db())
+
+                nc = copy.deepcopy(c)
+                nc.update({"id": new_cid, "scene_id": new_sid, "pendingTakes": 0, "waitingFor": None,
+                           "clonedFrom": c["id"]})
+                if nc.get("anchor") in clip_map:
+                    nc["anchor"] = clip_map[nc["anchor"]]
+                for g in nc.get("guides") or []:
+                    if g.get("clip_id") in clip_map:
+                        g["clip_id"] = clip_map[g["clip_id"]]
+                if nc.get("selectedTake") in take_map:
+                    nc["selectedTake"] = take_map[nc["selectedTake"]]
+                else:
+                    nc["selectedTake"] = None
+                self.store.save_clip(nc)
+
+            nsc = copy.deepcopy(sc)
+            nsc.update({"id": new_sid, "project_id": new_pid, "clonedFrom": sc["id"],
+                        "sequence": [clip_map[cid] for cid in (sc.get("sequence") or []) if cid in clip_map]})
+            cuts = copy.deepcopy(sc.get("cuts") or {})
+            for res, cut in cuts.items():
+                if cut.get("status") == "done" and cut.get("url"):
+                    old_name = cut["url"].rsplit("/", 1)[-1]
+                    new_name = f"cine_{new_sid}_{res}_1.mp4"
+                    if _link_or_copy(config.OUTPUTS_DIR / old_name, config.OUTPUTS_DIR / new_name):
+                        cut["url"] = f"/media/outputs/{new_name}"
+                        old_jpg = old_name.rsplit(".", 1)[0] + ".jpg"
+                        new_jpg = new_name.rsplit(".", 1)[0] + ".jpg"
+                        if _link_or_copy(config.OUTPUTS_DIR / old_jpg, config.OUTPUTS_DIR / new_jpg):
+                            cut["thumb_url"] = f"/media/outputs/{new_jpg}"
+            nsc["cuts"] = cuts
+            self.store.save_scene(nsc)
+
+        self.notify(new_pid)
+        return {**self.bundle(new_pid), "idMap": {"scenes": scene_map, "clips": clip_map, "takes": take_map}}
 
     def patch_project(self, pid: str, body: dict[str, Any]) -> dict[str, Any]:
         p = self.store.project(pid)

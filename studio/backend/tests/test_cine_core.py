@@ -217,6 +217,9 @@ class SubjectAutoDescribeTest(unittest.TestCase):
                 self.jobs = {}
                 self.listeners = []
 
+            def to_api(self, job):
+                return {"id": job.id, "status": job.status, "video_url": job.video_url, "thumb_url": job.thumb_url}
+
         class DummyBus:
             def publish(self, msg):
                 pass
@@ -263,6 +266,37 @@ class SubjectAutoDescribeTest(unittest.TestCase):
             # Compiled clip brief refreshes automatically with the new head-to-toe details
             updated_scene = svc.bundle(pid)["scenes"][0]
             self.assertIn("chest and upper torso", updated_scene["clips"][0]["brief"])
+
+            # Test clone_project copies subjects, scenes, clips, and finished takes cleanly
+            outputs_dir = tpath / "outputs"
+            outputs_dir.mkdir()
+            orig_cid = updated_scene["clips"][0]["id"]
+            from app.jobs import Job
+            done_job = Job(
+                id="j_orig1", kind="clip", status="done", progress=1.0, stage="Done",
+                params={"scope": "studio", "clip_id": orig_cid, "prompt": "S1 clip 1"},
+                brief=updated_scene["clips"][0]["brief"], seed=42, width=832, height=480,
+                frames=158, duration_s=6.5833, resolution="480p",
+                video_url="/media/outputs/j_orig1.mp4", thumb_url="/media/outputs/j_orig1.jpg",
+                extra={"scope": "studio", "clip_id": orig_cid, "scene_id": sc["id"], "project_id": pid, "take": 1},
+            )
+            (outputs_dir / "j_orig1.mp4").write_bytes(b"mp4data")
+            (outputs_dir / "j_orig1.jpg").write_bytes(b"jpgdata")
+            svc.jobs.jobs["j_orig1"] = done_job
+            db.save_job(done_job.to_db())
+            svc.patch_clip(orig_cid, {"selectedTake": "j_orig1"})
+
+            with patch.object(config, "OUTPUTS_DIR", outputs_dir):
+                cloned = svc.clone_project(pid, "main-1-qa")
+
+            self.assertEqual(cloned["project"]["name"], "main-1-qa")
+            self.assertEqual(len(cloned["subjects"]), 1)
+            self.assertEqual(len(cloned["scenes"]), 1)
+            cloned_clip = cloned["scenes"][0]["clips"][0]
+            new_tid = cloned["idMap"]["takes"]["j_orig1"]
+            self.assertEqual(cloned_clip["selectedTake"], new_tid)
+            self.assertEqual(len(cloned_clip["takes"]), 1)
+            self.assertTrue((outputs_dir / f"{new_tid}.mp4").exists())
 
         cleaned = analysis._clean_subject_text("“dark hair”, toned torso — without any blemishes.", 500)
         self.assertNotIn("without", cleaned)
