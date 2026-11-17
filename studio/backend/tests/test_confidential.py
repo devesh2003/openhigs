@@ -224,6 +224,26 @@ class ConfidentialTest(unittest.TestCase):
         self.assertEqual(h.inject_payloads[0]["subjects"][-1]["kind"], "style")
         self.assertIn("Recurring style references", confidential.INJECT_SYSTEM)
 
+    def test_single_shot_collapse_on_long_scene_retries(self):
+        long_scene = {**SCENE, "durationS": 60.0}
+        collapsed = {**cloud_plan(), "shots": [cloud_plan()["shots"][0]]}
+        proper = {
+            **cloud_plan(),
+            "shots": [
+                {"startS": i * 8.0, "framing": "medium", "movement": "static", "subjects": ["maya"],
+                 "action": ("@maya [[P1]]." if i == 1 else f"@maya beat {i}."),
+                 "performance": [], "dialogue": [], "sound": ""}
+                for i in range(7)
+            ],
+        }
+        h = Harness(hosted_answers=[collapsed, proper])
+        confidential.local_json = h.local_json
+        hosted._post = h.post
+        remote = settings.remote("planner")
+        raw, rec = asyncio.run(confidential.plan(long_scene, LOOK, SUBJECTS, models.DEFAULT_AUDIO, [], "", False, remote))
+        self.assertEqual([a["outcome"] for a in rec["attempts"]], ["too_few_shots", "ok"])
+        self.assertEqual(len(raw["shots"]), 7)
+
 
 if __name__ == "__main__":
     unittest.main()

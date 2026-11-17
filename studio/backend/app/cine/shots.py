@@ -186,7 +186,7 @@ MOTION_RULES = """Motion reference: the user wants characters to perform the mov
 - Put the motion subject's @handle in `subjects` of every shot in which the performers do that movement, next to the performers' handles.
 - In those shots, `action` describes exactly the moves the video shows during that shot's time range (the scene runs on the video 1:1 from 0 s), done by the performers, using their @handles and the @motion handle, e.g. "@lena and @marcus do the @dance routine: they step apart, spin once and meet again". Never invent other choreography or actions the video does not show; add only expression, interaction, wardrobe and setting the user asked for. Do not write timestamps or second counts inside `action`; startS carries the timing.
 - Past the end of the motion video the performers have no recorded moves: continue the scene naturally from their last pose.
-- Cut points follow the video's own beats; a single continuous shot is right when the video is one continuous take."""
+- Cut points follow the video's own timestamped beats and camera changes across the full scene duration (typically 3-6 s per shot unless tempo is explicitly single); give each timestamped beat or camera cut its own contiguous shot."""
 
 
 def scene_context(previous: str = "", motion_notes: str = "") -> str:

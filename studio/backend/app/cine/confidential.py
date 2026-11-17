@@ -36,9 +36,9 @@ BARE_STAND_IN = "a private moment"
 REDACT_SYSTEM = """You prepare a film scene for a planning assistant that must not see explicit material. Explicit material means sexual content, nudity, undressing toward nudity, sexual body description, and sexual acts or touching. The redacted text must not state, hint at or let a reader infer any of it.
 
 Rewrite the inputs so that NO explicit material remains, changing as little as possible:
-- Copy every non-explicit word exactly: story, setting, light, props, camera, timing, emotions, @handles (including recurring @style handles passed across scenes) and @speaks("...") markup.
-- Replace each explicit span with a placeholder token [[P1]], [[P2]], ... numbered in order of first appearance, and record each one in `vault` with the exact original text as `original`, a `kind`, and a `standIn`. Spans are whole sentences or whole clauses, never fragments: a towel or garment coming off together with what it reveals is one span.
-- What is left around a token must read as ordinary, fully non-sexual action (for example "@maya stands by the bed. [[P1]] She smiles at the camera.").
+- Copy every non-explicit word and structural cue exactly: all timestamps (such as `00:08.4` or `00:08.4-00:13.2`), all `'cut to'` / shot-change markers, shot framings (`wide shot`, `medium shot`, `close-up`), camera movements (`Static Shot`, `Push In`, etc.), story, setting, light, props, emotions, @handles (including recurring @style handles passed across scenes) and @speaks("...") markup.
+- Replace ONLY the explicit clause inside each beat with a placeholder token [[P1]], [[P2]], ... numbered in order of first appearance, keeping timestamps, cut markers, camera framing/moves, and @handles OUTSIDE the token in `prompt` (for example `"00:08.4-00:13.2 Cut to a medium close-up, Static Shot: @maya [[P1]]."`). Never merge multiple timestamped beats or shots into one token, and record each token in `vault` with the exact original text as `original`, a `kind`, and a `standIn`.
+- What is left around a token must read as ordinary, fully non-sexual action with all timing and camera cuts preserved (for example `"00:00.0-00:04.2 Wide shot: @maya stands by the bed. 00:04.2-00:08.5 Cut to medium shot: @maya [[P1]]. She smiles."`).
 - standIn: {stand_in}
 - Explicit physical description in a subject's descriptor or details also becomes a token (for example details "long blonde hair, [[P2]]").
 - A locked line @speaks("...") whose words are explicit becomes @speaks("[[Pn]]") with kind "dialogue"; its standIn says only that a private line is spoken.
@@ -46,13 +46,14 @@ Rewrite the inputs so that NO explicit material remains, changing as little as p
 - If nothing is explicit, return the inputs unchanged with an empty vault."""
 
 STAND_IN = {
-    1: ("a neutral description of only what a camera crew needs for blocking and continuity: where the subject "
-        "stands or sits, how large and how long the movement is, the mood, and any prop that moves (for example "
-        "\"a slow, quiet private moment standing by the bed, about 4 s, calm and smiling\"). It never mentions "
-        "clothing, undressing, skin, body parts, touching of the body, or anything sexual."),
-    2: ("at most eight plain words about position and duration only (for example \"private moment by the bed, "
-        "about 4 s\"). Be stricter than usual: also turn suggestive wording (clothing coming off, a focus on "
-        "the body, intimate touching) into tokens."),
+    1: ("a neutral blocking note for the camera crew including the beat's timestamp/window and framing if present, "
+        "where the subject stands or sits, how large and how long the movement is, the mood, and any prop that moves "
+        "(for example \"00:04.2-00:08.5, medium shot by the bed, slow quiet movement for ~4.3 s, calm\"). It never "
+        "mentions clothing, undressing, skin, body parts, touching of the body, or anything sexual."),
+    2: ("up to twelve plain words giving only the timestamp/window, shot framing, position, and duration "
+        "(for example \"00:04.2-00:08.5, medium shot by the bed, about 4 s\"). Be stricter than usual: also turn "
+        "suggestive wording (clothing coming off, a focus on the body, intimate touching) into tokens while keeping "
+        "all timestamps and camera cut markers outside the tokens."),
 }
 
 STYLE_RULES = (
@@ -64,11 +65,15 @@ STYLE_RULES = (
 )
 
 CLOUD_RULES = (
-    "Placeholders: tokens like [[P1]] stand for private details that someone else fills in later. Copy each token "
-    "that appears in the scene description verbatim, exactly once, as its own sentence in the `action` of the shot "
-    "where it happens; a locked line that is a token goes into `dialogue` verbatim. Tokens inside a subject's "
-    "details are part of that subject's look: leave them out of the shots. Plan each shot around the token's listed "
-    "stand-in (blocking, duration, framing), but never guess, describe, rename or expand what a token stands for.\n\n"
+    "Placeholders & multi-shot segmentation: tokens like [[P1]] stand for private details that someone else fills in "
+    "later. NEVER collapse a multi-beat or >15 s scene into a single shot (unless `tempo` is explicitly `single`). "
+    "Follow every timestamp, 'cut to' marker, and [[Pn]] beat in the scene description to build a full contiguous "
+    "multi-shot list (typical holds 3-6 s per shot; a 45-85 s scene should have roughly 10-22 shots). Copy EVERY "
+    "[[Pn]] token that appears in the scene description verbatim, in order, into the `action` of the shot covering "
+    "its timestamp (never skip or drop tokens); a locked line that is a token goes into `dialogue` verbatim. Tokens "
+    "inside a subject's details are part of that subject's look: leave them out of the shots. Plan each shot around "
+    "the token's listed stand-in (timestamp, blocking, duration, framing), and never guess, describe, rename or "
+    "expand what a token stands for.\n\n"
     + STYLE_RULES
 )
 
@@ -315,7 +320,15 @@ async def plan(scene: dict[str, Any], look: dict[str, Any], subjects: list[dict[
             cache[level] = bare(await redaction(2)) if level == 3 else await redact(scene, subjects, context, level)
         return cache[level]
 
+    duration = float(scene.get("durationS") or 0)
+    min_shots = (
+        max(4, int(duration // 10))
+        if duration >= 20.0 and not continuous and look.get("tempo") != "single"
+        else 1
+    )
+
     li, mi = 0, 0
+    retried_collapse: set[tuple[int, str]] = set()
     while li < len(LEVELS) and mi < len(models):
         level, model = LEVELS[li], models[mi]
         try:
@@ -324,6 +337,13 @@ async def plan(scene: dict[str, Any], look: dict[str, Any], subjects: list[dict[
             attempts.append({"level": level, "model": model["label"], "outcome": "redact_failed", "detail": str(e)[:200]})
             break
         system, user, schema = cloud_request(red, scene, subjects, look, audio, auto_fields, continuous)
+        if (level, model["id"]) in retried_collapse:
+            want_n = max(min_shots, round(duration / 4.5))
+            user += (
+                f"\n\nCRITICAL: This scene is {duration:.1f} s long. Do NOT return 1 shot — break the timeline into "
+                f"roughly {want_n} contiguous shots (3-6 s holds) across 0.0 s to {duration:.1f} s, placing every "
+                "[[Pn]] token in the shot matching its timestamp."
+            )
         hosted.approve(hosted_messages(model, system, user, schema))
         record["sent"].append({"model": model["label"], "level": level, "user": user})
         try:
@@ -336,6 +356,15 @@ async def plan(scene: dict[str, Any], look: dict[str, Any], subjects: list[dict[
             continue
         except (hosted.HostedError, LLMError) as e:
             attempts.append({"level": level, "model": model["label"], "outcome": "error", "detail": str(e)[:200]})
+            mi += 1
+            continue
+        got_shots = len(raw.get("shots") or [])
+        if got_shots < min_shots:
+            attempts.append({"level": level, "model": model["label"], "outcome": "too_few_shots",
+                             "detail": f"{got_shots} shot(s) for {duration:.1f}s (need >= {min_shots})"})
+            if (level, model["id"]) not in retried_collapse:
+                retried_collapse.add((level, model["id"]))
+                continue
             mi += 1
             continue
         attempts.append({"level": level, "model": model["label"], "outcome": "ok", "detail": ""})
