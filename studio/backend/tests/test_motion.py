@@ -90,7 +90,10 @@ class BriefTest(unittest.TestCase):
         self.assertIn("[reference generation + video editing] The target video is an edited version of <Video 1>.", text)
         self.assertIn("<Subject 1> takes the place of <Subject 3> in <Video 1>", text)
         self.assertIn("<Subject 3> is the person on the left in <Video 1>, the figure <Subject 1> replaces.", text)
-        self.assertIn("serves strictly as the motion, pose, position and timing reference", text)
+        self.assertIn("absent motion donor", text)
+        self.assertNotIn("<Subject 3> (appears in", text)
+        self.assertIn("exact facial identity", text)
+        self.assertIn("clothes of the other subject that appears", text)
         self.assertIn("<Video 1> (source video editing): partially_preserved", text)
         self.assertNotIn("<Video 1> (source video editing): fully_preserved", text)
         self.assertIn("[Shot 1]", text)
@@ -107,7 +110,10 @@ class BriefTest(unittest.TestCase):
         sum_sec = text.split("summary:\n", 1)[1].split("\n\nretention_analysis:", 1)[0]
         self.assertNotIn("shows <Subject 1>, <Subject 2>", sum_sec)
         self.assertIn("substituting in place of <Subject 2>", sum_sec)
-        self.assertIn("does not appear", sum_sec)
+        self.assertNotIn("<Subject 2> (appears in", text)
+        self.assertIn("<Subject 2> (absent motion donor from <Video 1>): attribute_transfer", text)
+        self.assertIn("exact facial identity", text)
+        self.assertIn("clothes of the other subject that appears", text)
         self.assertIn("<Video 1> (source video editing): partially_preserved", text)
         self.assertFalse([f for f in out["findings"] if f.startswith("ERROR")], out["findings"])
 

@@ -377,7 +377,7 @@ def compile_brief(*, shots: list[dict[str, Any]], render_frames: int, lead_frame
     rendered = render_ir(plan_obj)
     text = rendered.prompt
     if swap and swap_pairs:
-        text = _refine_swap_prompt(text, swap["label"], swap_pairs)
+        text = _refine_swap_prompt(text, swap["label"], swap_pairs, subject_plans)
     text = _clean_unicode_hazards(text)
 
     warnings = []
@@ -386,7 +386,8 @@ def compile_brief(*, shots: list[dict[str, Any]], render_frames: int, lead_frame
         if bad:
             warnings.append(f"Shot {shot.get('sceneIdx', shot.get('idx', 0)) + 1}: \"{', '.join(bad)}\" phrasing; "
                             "H3 has no negative prompt, so describe what is there instead.")
-    findings = _validate(text, mode, render_frames, images, videos, audios, shots)
+    absent_donors = {fig.label for _, fig in swap_pairs} if (swap and swap_pairs) else set()
+    findings = _validate(text, mode, render_frames, images, videos, audios, shots, absent_donors=absent_donors)
     return {
         "text": text,
         "hash": hashlib.sha256(text.encode()).hexdigest()[:16],
@@ -398,13 +399,34 @@ def compile_brief(*, shots: list[dict[str, Any]], render_frames: int, lead_frame
     }
 
 
-def _refine_swap_prompt(text: str, video_label: str, swap_pairs: list[tuple[str, SubjectPlan]]) -> str:
-    """Ensure swap briefs never reinforce keeping the original performer's footage:
-    - replaced <Subject K> is explicitly stated to serve ONLY as the motion/pose/timing reference for substitution;
-    - source <Video 1> is marked `partially_preserved` (background/camera/timing kept, source performer substituted).
+def _refine_swap_prompt(
+    text: str,
+    video_label: str,
+    swap_pairs: list[tuple[str, SubjectPlan]],
+    subject_plans: list[SubjectPlan],
+) -> str:
+    """Ensure swap briefs define and preserve incoming identity strongly while marking replaced donors absent:
+    - incoming <Subject M> explicitly preserves facial identity, hair, skin tone, and identifying features from its pictures;
+    - replaced <Subject K> is tagged `(absent motion donor from <Video 1>)` (never `appears in [Shot 1]`) and serves
+      strictly as a motion/pose/timing donor;
+    - source <Video 1> is `partially_preserved`, explicitly keeping the clothes and appearance of any other subject
+      that appears in <Video 1> alongside the background, camera, lighting, and timing.
     """
     out = text
+    by_label = {sp.label: sp for sp in subject_plans}
+
     for incoming, fig in swap_pairs:
+        inc_sp = by_label.get(incoming)
+        if inc_sp and inc_sp.sources:
+            pics = ", ".join(inc_sp.sources)
+            feat_detail = f" ({', '.join(inc_sp.attributes)})" if inc_sp.attributes else ""
+            inc_ret_pat = re.compile(rf"^{re.escape(incoming)}\s*(\([^)]*\)):\s*fully_preserved\s*-\s*.*$", re.M)
+            out = inc_ret_pat.sub(
+                f"{incoming} \\1: fully_preserved - the exact facial identity, facial structure, eyes, nose, lips, "
+                f"skin tone, hair, and physical build{feat_detail} from {pics} are strictly preserved in every frame.",
+                out,
+            )
+
         old_def = (
             f"{fig.label} is {fig.descriptor} in {video_label}, the figure {incoming} replaces. "
             f"{fig.label} does NOT appear in the target video: only its position in frame, its "
@@ -412,28 +434,29 @@ def _refine_swap_prompt(text: str, video_label: str, swap_pairs: list[tuple[str,
         )
         new_def = (
             f"{fig.label} is {fig.descriptor} in {video_label}, the figure {incoming} replaces. "
-            f"{fig.label} serves strictly as the motion, pose, position and timing reference for "
-            f"{incoming}'s substitution and does NOT appear in the target video."
+            f"{fig.label} is an absent motion donor that serves strictly as the motion, pose, position and timing "
+            f"reference for {incoming}'s substitution and does NOT appear in the target video."
         )
         out = out.replace(old_def, new_def)
 
-        ret_pat = re.compile(rf"^{re.escape(fig.label)}\s*(\([^)]*\)):\s*attribute_transfer\s*-\s*.*$", re.M)
+        ret_pat = re.compile(rf"^{re.escape(fig.label)}\s*\([^)]*\):\s*attribute_transfer\s*-\s*.*$", re.M)
         out = ret_pat.sub(
-            f"{fig.label} \\1: attribute_transfer - {fig.label} serves only as the motion, pose, blocking "
-            f"and timing reference for {incoming}'s substitution; {incoming} takes over the position in frame, "
-            f"the actions and the timing of {fig.descriptor}, whose own appearance is not retained.",
+            f"{fig.label} (absent motion donor from {video_label}): attribute_transfer - {fig.label} does not appear "
+            f"in the target video and serves strictly as the motion, pose, blocking and timing donor for {incoming}'s "
+            f"substitution; {incoming} takes over the position in frame, actions and timing of {fig.descriptor}, "
+            "whose own facial and physical appearance is not retained.",
             out,
         )
 
     changes = ", ".join(
-        f"{inc} substitutes in place of {fig.label} (using {fig.label} solely as a motion reference)"
+        f"{inc} substitutes in place of {fig.label} (using {fig.label} solely as an absent motion donor)"
         for inc, fig in swap_pairs
     )
     vid_pat = re.compile(rf"^{re.escape(video_label)}\s*\(source video editing\):\s*fully_preserved\s*-\s*.*$", re.M)
     out = vid_pat.sub(
         f"{video_label} (source video editing): partially_preserved - the background setting, lighting, "
-        f"camera framing, camera movement and timing are maintained while {changes}, and the replaced "
-        "source figure's original appearance is discarded.",
+        f"camera framing, camera movement, timing, and the appearance and clothes of the other subject that appears "
+        f"in {video_label} are kept unchanged while {changes}, and the replaced donor's appearance is discarded.",
         out,
     )
     return out
@@ -451,13 +474,21 @@ def _clean_unicode_hazards(text: str) -> str:
 
 
 def _validate(text: str, mode: Mode, frames: int, images: list, videos: list, audios: list,
-              shots: list[dict[str, Any]]) -> list[str]:
+              shots: list[dict[str, Any]], absent_donors: set[str] | None = None) -> list[str]:
     try:
         from h3ir.validate import Context, validate
         ctx = Context(mode=mode.value, duration_s=frames / FPS, n_pictures=len(images), n_videos=len(videos),
                       n_audios=len(audios),
                       expected_dialogue=tuple(d["line"] for s in shots for d in s.get("dialogue") or []),
                       generation_task=True)
-        return [f"{f.severity}: {f.rule}: {f.msg}" for f in validate(text, ctx) if f.severity in ("ERROR", "WARN")]
+        donors = absent_donors or set()
+        out = []
+        for f in validate(text, ctx):
+            if f.severity not in ("ERROR", "WARN"):
+                continue
+            if f.rule == "R3-missing-appears-in" and any(lbl in f.msg for lbl in donors):
+                continue
+            out.append(f"{f.severity}: {f.rule}: {f.msg}")
+        return out
     except Exception as e:  # the validator is advisory; a crash in it never blocks a render
         return [f"validator unavailable: {e.__class__.__name__}"]
