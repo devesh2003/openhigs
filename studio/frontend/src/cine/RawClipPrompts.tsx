@@ -152,12 +152,7 @@ export function ClipRawPromptCard({
               <span className="text-white/40">
                 ({r.role}
                 {r.motionMode ? `:${r.motionMode}` : ''}
-                {r.duration_s != null ? ` · ${r.duration_s.toFixed(2)}s` : ''}
-                {r.source_slice
-                  ? ` [${r.source_slice[0].toFixed(2)}–${r.source_slice[1].toFixed(2)}s]`
-                  : r.trim
-                    ? ` [${r.trim[0].toFixed(2)}–${r.trim[1].toFixed(2)}s]`
-                    : ''})
+                {r.trim ? ` ${r.trim[0].toFixed(2)}–${r.trim[1].toFixed(2)}s` : ''})
               </span>
             </span>
           ))}

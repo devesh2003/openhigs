@@ -43,7 +43,7 @@ def route(*, clip_shots: list[dict[str, Any]], scene_shots: list[dict[str, Any]]
           retention_overrides: dict[str, str] | None = None,
           make_sheet: Callable[[dict[str, Any], list[dict[str, Any]]], dict[str, Any] | None] | None = None,
           budget: dict[str, int] | None = None, motions: list[str] | None = None,
-          performers: list[str] | None = None, split_long_videos: bool = False) -> tuple[list[dict[str, Any]], list[str]]:
+          performers: list[str] | None = None) -> tuple[list[dict[str, Any]], list[str]]:
     """Returns (refs, log). Each ref: upload_id, kind, subject, role, retention, sheet, name.
     `uploads` maps upload id -> upload row (kind, duration_s, name...). `make_sheet(subject, images)`
     returns an upload row for a combined sheet, or None. `motions` are motion subjects the scene asks
@@ -145,8 +145,8 @@ def route(*, clip_shots: list[dict[str, Any]], scene_shots: list[dict[str, Any]]
         s = by_handle[h]
         for v in assets_of(s, "video"):
             d = float(v.get("duration_s") or 0)
-            if (h in (motions or []) or split_long_videos) and d > REF_MEDIA_S[1]:
-                d = REF_MEDIA_S[1]  # each clip gets its own timeline-distributed slice of a long reference video
+            if h in (motions or []) and d > REF_MEDIA_S[1]:
+                d = REF_MEDIA_S[1]  # each clip gets its own slice of a long motion video
             if not REF_MEDIA_S[0] <= d <= REF_MEDIA_S[1] + 0.05:
                 log.append(f"@{h}: video {v.get('name') or v['id']} is {d:.1f} s; clip it to 2-15 s to use it.")
                 continue

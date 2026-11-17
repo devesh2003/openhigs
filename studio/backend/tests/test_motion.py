@@ -8,7 +8,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from app import roles  # noqa: E402
 from app.cine import brief, router, shots  # noqa: E402
 from app.cine.motion import motion_plan, motion_slice, performers  # noqa: E402
-from app.cine.slices import timeline_slice  # noqa: E402
 
 SUBJECTS = [
     {"handle": "lena", "kind": "character", "descriptor": "a young woman with long red hair", "details": "",
@@ -67,13 +66,6 @@ class MotionPlanTest(unittest.TestCase):
         self.assertIn("reuses", note)
         self.assertEqual(motion_slice(25.0, 11.333, 14.375), ([11.333, 25.0], ""))
         self.assertEqual(motion_slice(8.0, 0.0, 10.125)[0], [0.0, 8.0])
-
-    def test_timeline_slice_distributes_long_reference_per_clip(self):
-        # 68.21s reference distributed across an 8.0s opening clip and middle clip -> exact clip windows
-        self.assertEqual(timeline_slice(68.21, 68.21, 0.0, 8.0)[0], [0.0, 8.0])
-        self.assertEqual(timeline_slice(68.21, 68.21, 8.0, 19.583)[0], [8.0, 19.583])
-        # Proportional timeline distribution when reference duration differs from scene duration
-        self.assertEqual(timeline_slice(40.0, 80.0, 20.0, 40.0)[0], [10.0, 20.0])
 
 
 class RouterTest(unittest.TestCase):
