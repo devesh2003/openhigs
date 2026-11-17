@@ -204,7 +204,7 @@ export function StudioView({ active, onPickAssets }: { active: boolean; onPickAs
         ) : (
           <>
             <div className={only('scene')}>
-              <SceneEditor key={scene.id} studio={studio} scene={scene} confirmOverwrite={confirmOverwrite} />
+              <SceneEditor key={scene.id} studio={studio} scene={scene} confirmOverwrite={confirmOverwrite} onSelectClip={openClip} />
             </div>
             <div className={cn('mx-auto w-full max-w-[820px]', only('scene', 'takes'))}>
               <Preview scene={scene} clip={clip} mode={previewMode} onMode={setPreviewMode} cutRes={cutRes} onCutRes={setCutRes} />
@@ -252,7 +252,7 @@ export function StudioView({ active, onPickAssets }: { active: boolean; onPickAs
               <EmptyState icon={<SlidersHorizontal className="size-4" />} title="No project open" body="Settings apply to the open project, scene and clip." />
             </div>
           )}
-          <Inspector studio={studio} scene={scene} clip={clip} />
+          <Inspector studio={studio} scene={scene} clip={clip} onSelectClip={openClip} />
         </aside>
       </div>
       {scene && (

@@ -35,7 +35,7 @@ export interface GenConfig {
   }
   output: { aspect: Aspect; tier: Tier }
   // quality picks the steps unless steps is set; see StudioOptions.qualities
-  sampling: { quality: Quality; steps: number | null; turbo: boolean }
+  sampling: { quality: Quality; steps: number | null; turbo: boolean; hyperflow?: boolean }
   takes: number
   master: { target: MasterTarget }
   lora?: { name: string | null; strength: number } // style LoRA from options.loras
@@ -191,6 +191,10 @@ export interface RouterRef {
   name: string
   thumb_url: string | null
   url: string
+  trim?: [number, number]
+  motionMode?: 'swap' | 'transfer' | 'camera'
+  performers?: string[]
+  figures?: string[]
 }
 
 export interface Guide {
@@ -223,7 +227,9 @@ export interface Clip {
   width: number
   height: number
   steps: number
+  turbo?: boolean
   quality: Quality
+  loras?: { name: string; strength: number }[]
   shots: Shot[] // clip-relative
   refs: RouterRef[]
   routerLog: string[]

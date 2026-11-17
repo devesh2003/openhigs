@@ -17,6 +17,7 @@ import {
   type Path,
 } from './lib'
 import type { Clip, GenConfig, LookField, LookSpec, Retention, Scene, StudioOptions } from './types'
+import { ClipRawPromptCard, InspectorRawPromptsSwitch } from './RawClipPrompts'
 import type { StudioApi } from './useStudio'
 import { Badge, Btn, EmptyState, Field, Notes, NumberField, Seg, Select, TextField, Thumb, type Opt } from './ui'
 
@@ -201,6 +202,16 @@ function ClipSizeTab({ studio, scene, clip }: { studio: StudioApi; scene: Scene 
           <NumberField ariaLabel="Sampling steps" value={cfg.sampling.steps} min={4} max={50} allowEmpty placeholder="from quality" onCommit={(n) => apply(['sampling', 'steps'], n == null ? null : Math.round(n))} />
         </Field>
       </div>
+      <Field label="HyperFlow 8-step" {...field(['sampling', 'hyperflow'])} hint="refs included">
+        <div className="flex h-8 items-center gap-2 max-lg:h-10">
+          <Switch
+            label="Use HyperFlow 8-step LoRA on clips without frame anchors"
+            checked={Boolean(cfg.sampling.hyperflow)}
+            onChange={(b) => apply(['sampling', 'hyperflow'], b)}
+          />
+          <span className="text-[10.5px] text-white/40">8-step trained sigma grid</span>
+        </div>
+      </Field>
       <div className="grid grid-cols-2 gap-2 max-sm:grid-cols-1">
         <Field label="Aspect" {...field(['output', 'aspect'])}>
           <Select ariaLabel="Output aspect" value={cfg.output.aspect} options={options.aspects.map((a) => ({ value: a, label: a }))} onChange={(a) => apply(['output', 'aspect'], a)} />
@@ -514,17 +525,65 @@ function RefsTab({ studio, clip }: { studio: StudioApi; clip: Clip | null }) {
 
 /* -------------------------------------------------------------------------------- Brief */
 
-function BriefTab({ studio, clip }: { studio: StudioApi; clip: Clip | null }) {
+function BriefTab({
+  studio,
+  scene,
+  clip,
+  onSelectClip,
+}: {
+  studio: StudioApi
+  scene: Scene | null
+  clip: Clip | null
+  onSelectClip?: (id: string) => void
+}) {
   const [editing, setEditing] = useState(false)
   const [text, setText] = useState('')
+  const [scope, setScope] = useState<'clip' | 'scene'>('clip')
   useEffect(() => setEditing(false), [clip?.id])
-  if (!clip) return <EmptyState icon={<FileText className="size-4" />} title="Select a clip" body="Each clip has its own compiled H3 brief." />
+
+  const sceneClips = scene?.clips ?? []
+  const clipIdx = clip ? Math.max(0, sceneClips.findIndex((c) => c.id === clip.id)) : 0
+
+  if (scope === 'scene' && sceneClips.length > 0) {
+    return (
+      <div className="space-y-2.5">
+        <InspectorRawPromptsSwitch mode={scope} onMode={setScope} count={sceneClips.length} />
+        <p className="text-[10.5px] leading-snug text-white/40">
+          Exact raw prompt text and wired reference slots passed directly to MiniMax H3 for every clip in this scene.
+        </p>
+        <div className="space-y-2">
+          {sceneClips.map((c, i) => (
+            <ClipRawPromptCard
+              key={c.id}
+              clip={c}
+              index={i}
+              compact
+              onSelectClip={(id) => {
+                onSelectClip?.(id)
+                setScope('clip')
+              }}
+            />
+          ))}
+        </div>
+      </div>
+    )
+  }
+
+  if (!clip) {
+    return (
+      <div className="space-y-2.5">
+        <InspectorRawPromptsSwitch mode={scope} onMode={setScope} count={sceneClips.length} />
+        <EmptyState icon={<FileText className="size-4" />} title="Select a clip" body="Each clip has its own compiled raw H3 prompt." />
+      </div>
+    )
+  }
   const key = `brief:${clip.id}`
   const busy = studio.isBusy(key)
   return (
     <div className="space-y-2.5">
+      <InspectorRawPromptsSwitch mode={scope} onMode={setScope} count={sceneClips.length} />
       <div className="flex items-center gap-1.5 max-lg:flex-wrap">
-        <span className="text-[11.5px] text-white/55">Brief</span>
+        <span className="text-[11.5px] text-white/55">Raw model prompt</span>
         {clip.briefCustom && <Badge className="border-violet-400/30 bg-violet-400/10 text-violet-200">custom</Badge>}
         <span className="ml-auto flex items-center gap-1">
           {editing ? (
@@ -573,10 +632,8 @@ function BriefTab({ studio, clip }: { studio: StudioApi; clip: Clip | null }) {
           spellCheck={false}
           className="scroll-thin h-[420px] w-full resize-y rounded-lg border border-white/[0.08] bg-black/40 p-2 font-mono text-[11px] leading-relaxed text-white/80 outline-none focus:border-accent/50 max-lg:h-[60dvh] max-lg:text-base"
         />
-      ) : clip.brief ? (
-        <pre className="scroll-thin max-h-[480px] overflow-auto rounded-lg bg-black/40 p-2 font-mono text-[11px] max-lg:max-h-none max-lg:text-[12px] leading-relaxed whitespace-pre-wrap text-white/70">{clip.brief}</pre>
       ) : (
-        <p className="text-[11px] text-white/30">No brief yet. Compile the scene.</p>
+        <ClipRawPromptCard clip={clip} index={clipIdx} />
       )}
       {clip.findings.length > 0 && (
         <div>
@@ -585,16 +642,23 @@ function BriefTab({ studio, clip }: { studio: StudioApi; clip: Clip | null }) {
         </div>
       )}
       {clip.warnings.length > 0 && <Notes items={clip.warnings} />}
-      <p className="text-[10.5px] leading-snug text-white/30">
-        {clip.mode} · {clip.width}×{clip.height} · {clip.renderFrames} frames · {clip.steps} steps
-      </p>
     </div>
   )
 }
 
 /* -------------------------------------------------------------------------------- Inspector */
 
-export function Inspector({ studio, scene, clip }: { studio: StudioApi; scene: Scene | null; clip: Clip | null }) {
+export function Inspector({
+  studio,
+  scene,
+  clip,
+  onSelectClip,
+}: {
+  studio: StudioApi
+  scene: Scene | null
+  clip: Clip | null
+  onSelectClip?: (id: string) => void
+}) {
   const [tab, setTab] = useState<Tab>('size')
   const refCount = clip?.refs.length ?? 0
   if (!studio.bundle) return null
@@ -630,7 +694,7 @@ export function Inspector({ studio, scene, clip }: { studio: StudioApi; scene: S
       {tab === 'film' && <FilmTab studio={studio} scene={scene} />}
       {tab === 'audio' && <AudioTab studio={studio} scene={scene} />}
       {tab === 'refs' && <RefsTab studio={studio} clip={clip} />}
-      {tab === 'brief' && <BriefTab studio={studio} clip={clip} />}
+      {tab === 'brief' && <BriefTab studio={studio} scene={scene} clip={clip} onSelectClip={onSelectClip} />}
     </div>
   )
 }

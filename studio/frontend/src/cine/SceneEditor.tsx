@@ -5,6 +5,7 @@ import { DeleteButton } from '../components/JobControls'
 import { cn } from '../lib/utils'
 import type { CompileConflict } from './api'
 import { LOOK_LABEL, minutes, optionLabel, sec } from './lib'
+import { SceneRawPromptsPanel } from './RawClipPrompts'
 import type { ConfidentialRecord, Continuity, LookField, ProjectBundle, Quality, Scene, StudioOptions } from './types'
 import type { StudioApi } from './useStudio'
 import { Btn, Notes, NumberField, Seg, TextField } from './ui'
@@ -191,10 +192,12 @@ export function SceneEditor({
   studio,
   scene,
   confirmOverwrite,
+  onSelectClip,
 }: {
   studio: StudioApi
   scene: Scene
   confirmOverwrite: (c: CompileConflict) => Promise<boolean>
+  onSelectClip?: (id: string) => void
 }) {
   const { options, bundle } = studio
   const [prompt, setPrompt] = useState(scene.prompt)
@@ -387,6 +390,7 @@ export function SceneEditor({
         </div>
       )}
       {scene.plan?.confidential && <ConfidentialBadge record={scene.plan.confidential} />}
+      <SceneRawPromptsPanel scene={scene} onSelectClip={onSelectClip} />
       {warnings.length > 0 && (
         <div className="mt-2.5">
           <Notes items={warnings} />
