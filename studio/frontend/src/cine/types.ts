@@ -191,7 +191,10 @@ export interface RouterRef {
   name: string
   thumb_url: string | null
   url: string
+  duration_s?: number | null
   trim?: [number, number]
+  source_upload_id?: string
+  source_slice?: [number, number]
   motionMode?: 'swap' | 'transfer' | 'camera'
   performers?: string[]
   figures?: string[]

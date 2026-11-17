@@ -713,17 +713,19 @@ def _edit_brief(refs: dict, prompt: str) -> str:
     for k, (pic, r) in enumerate(x for x in swaps if x[1]["role"] == "replacement_subject"):
         gone, me = f"<Subject {n_in + 1 + k}>", f"<Subject {swaps.index((pic, r)) + 1}>"
         who = r["replaces"] or "the person"
-        defs.append(f"{gone} is {who} in {clip}, the figure {me} replaces. {gone} does NOT appear in the target "
-                    f"video: only its position in frame, its actions and its timing carry over to {me}.")
-        retention.append(f"{gone} (appears in [Shot 1]): attribute_transfer - {me} takes over the position in "
+        defs.append(f"{gone} is {who} in {clip}, the figure {me} replaces. {gone} serves strictly as the motion, "
+                    f"pose, position and timing reference for {me}'s substitution and does NOT appear in the target video.")
+        retention.append(f"{gone} (appears in [Shot 1]): attribute_transfer - {gone} serves only as the motion, pose, "
+                         f"blocking and timing reference for {me}'s substitution; {me} takes over the position in "
                          f"frame, the actions and the timing of {who}, whose own appearance is not retained.")
     defs += [f"{p} is a reference for the target video." for p in others]
     defs.append(f"{clip} is the source video for the target video edit.")
     for k, (pic, _) in enumerate(swaps):
         prompt = re.sub(rf"{re.escape(pic)}(?!\d)", f"<Subject {k + 1}>", prompt)
     what = " and ".join(changes) or "the edit is applied"
-    retention.append(f"{clip} (source video editing): fully_preserved - the original framing, camera movement, "
-                     f"lighting, setting, action and timing are maintained while {what}.")
+    retention.append(f"{clip} (source video editing): partially_preserved - the background setting, lighting, "
+                     f"original framing, camera movement and timing are maintained while {what}, and the replaced "
+                     f"source figure's original appearance is discarded.")
     return (f"subject_definitions:\n" + "\n".join(defs) +
             f"\n\nsummary:\n[reference generation + video editing] The target video is an edited version of {clip}. "
             f"{prompt.strip()}\n\nretention_analysis:\n" + "\n".join(retention) +

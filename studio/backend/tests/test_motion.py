@@ -8,6 +8,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from app import roles  # noqa: E402
 from app.cine import brief, router, shots  # noqa: E402
 from app.cine.motion import motion_plan, motion_slice, performers  # noqa: E402
+from app.cine.slices import timeline_slice  # noqa: E402
 
 SUBJECTS = [
     {"handle": "lena", "kind": "character", "descriptor": "a young woman with long red hair", "details": "",
@@ -67,6 +68,13 @@ class MotionPlanTest(unittest.TestCase):
         self.assertEqual(motion_slice(25.0, 11.333, 14.375), ([11.333, 25.0], ""))
         self.assertEqual(motion_slice(8.0, 0.0, 10.125)[0], [0.0, 8.0])
 
+    def test_timeline_slice_distributes_long_reference_per_clip(self):
+        # 68.21s reference distributed across an 8.0s opening clip and middle clip -> exact clip windows
+        self.assertEqual(timeline_slice(68.21, 68.21, 0.0, 8.0)[0], [0.0, 8.0])
+        self.assertEqual(timeline_slice(68.21, 68.21, 8.0, 19.583)[0], [8.0, 19.583])
+        # Proportional timeline distribution when reference duration differs from scene duration
+        self.assertEqual(timeline_slice(40.0, 80.0, 20.0, 40.0)[0], [10.0, 20.0])
+
 
 class RouterTest(unittest.TestCase):
     def test_motion_rides_even_when_untagged(self):
@@ -90,9 +98,26 @@ class BriefTest(unittest.TestCase):
         self.assertIn("[reference generation + video editing] The target video is an edited version of <Video 1>.", text)
         self.assertIn("<Subject 1> takes the place of <Subject 3> in <Video 1>", text)
         self.assertIn("<Subject 3> is the person on the left in <Video 1>, the figure <Subject 1> replaces.", text)
+        self.assertIn("serves strictly as the motion, pose, position and timing reference", text)
+        self.assertIn("<Video 1> (source video editing): partially_preserved", text)
+        self.assertNotIn("<Video 1> (source video editing): fully_preserved", text)
         self.assertIn("[Shot 1]", text)
         self.assertNotIn("[Shot 2]", text)
         self.assertIn("the movements of the figures in <Video 1>", text)
+
+    def test_swap_without_plan_summary_excludes_replaced_subjects(self):
+        out = brief.compile_brief(
+            shots=SHOTS, render_frames=192, lead_frames=0, width=832, height=480,
+            refs=refs_for("swap", who=("lena",), images=("i1",)),
+            subjects=SUBJECTS, look={}, audio={"music": "none"}, plan=None,
+        )
+        text = out["text"]
+        sum_sec = text.split("summary:\n", 1)[1].split("\n\nretention_analysis:", 1)[0]
+        self.assertNotIn("shows <Subject 1>, <Subject 2>", sum_sec)
+        self.assertIn("substituting in place of <Subject 2>", sum_sec)
+        self.assertIn("does not appear", sum_sec)
+        self.assertIn("<Video 1> (source video editing): partially_preserved", text)
+        self.assertFalse([f for f in out["findings"] if f.startswith("ERROR")], out["findings"])
 
     def test_swap_with_a_text_only_performer(self):
         text = self.compile(refs_for("swap", who=("lena", "ryan"), images=("i1",)))["text"]

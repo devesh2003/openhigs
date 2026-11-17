@@ -249,15 +249,16 @@ def compile_brief(*, shots: list[dict[str, Any]], render_frames: int, lead_frame
     language = audio.get("language") or "English"
     if swap and shots:
         # The edited clip owns the camera and the cutting; the shots only say what the people do and
-        # when, so they become timed beats of one shot with no camera prose.
+        # when, so they become timed beats of one shot with the opening canonical camera token kept.
         beats, seen = [], []
         namer.new_shot()
         for i, shot in enumerate(shots):
             action = _drop_camera_prose(namer.sub(shot.get("action") or ""))
             at = round(float(shot["startS"]) * 1000) + lead_ms if i else 0
             text = _sentence(f"At {ms_to_timestamp(min(total_ms - 1, at))}, {_lower_lead(action)}") if i else _sentence(action)
+            cam0 = _camera_sentence(shot.get("movement") or "static") if not i else ""
             parts = [f"The camera repeats the original camera movement, framing and cuts of {swap['label']}." if not i else "",
-                     text]
+                     cam0, text]
             if shot.get("sound"):
                 parts.append(_sentence(namer.sub(shot["sound"])))
             for p in shot.get("performance") or []:
@@ -309,6 +310,7 @@ def compile_brief(*, shots: list[dict[str, Any]], render_frames: int, lead_frame
         sp.appears_in = [p.n for p in plans if sp.label in p.subjects] or [p.n for p in plans]
         sp.retention_note = retention_note(sp)
         subject_plans.append(sp)
+    swap_pairs: list[tuple[str, SubjectPlan]] = []
     if swap:
         # one figure of the edited clip per performer, each handed to the performer who replaces it
         for h, who in zip(swap["performers"], swap.get("figures") or []):
@@ -320,8 +322,21 @@ def compile_brief(*, shots: list[dict[str, Any]], render_frames: int, lead_frame
             fig.appears_in = [p.n for p in plans]
             fig.retention_note = retention_note(fig)
             subject_plans.append(fig)
+            swap_pairs.append((incoming, fig))
 
     summary = namer.sub(plan.get("summary") or "")
+    if swap and swap_pairs:
+        incoming_only = " and ".join(inc for inc, _ in swap_pairs)
+        replaced_only = " and ".join(fig.label for _, fig in swap_pairs)
+        # Never claim the replaced source figure (<Subject 2>) appears in the target video.
+        for _, fig in swap_pairs:
+            summary = re.sub(rf",?\s*{re.escape(fig.label)}\b", "", summary).strip()
+        if not summary:
+            summary = (
+                f"The target video is an edited version of {swap['label']} showing {incoming_only} substituting "
+                f"in place of {replaced_only}, following {replaced_only} strictly as a motion, pose and timing "
+                f"reference while {replaced_only} does not appear."
+            )
     if continuation == "tail":
         summary = f"{summary} The target video opens on the exact moment the previous shot ends and continues it seamlessly.".strip()
     elif continuation == "head":
@@ -361,6 +376,8 @@ def compile_brief(*, shots: list[dict[str, Any]], render_frames: int, lead_frame
                     summary=summary, ambient_sound=ambient, music=_sentence(music) if music != "N/A" else "N/A")
     rendered = render_ir(plan_obj)
     text = rendered.prompt
+    if swap and swap_pairs:
+        text = _refine_swap_prompt(text, swap["label"], swap_pairs)
 
     warnings = []
     for shot in shots:
@@ -378,6 +395,47 @@ def compile_brief(*, shots: list[dict[str, Any]], render_frames: int, lead_frame
         "findings": findings + [f"note: {n}" for n in rendered.notes],
         "compiler": COMPILER_VERSION,
     }
+
+
+def _refine_swap_prompt(text: str, video_label: str, swap_pairs: list[tuple[str, SubjectPlan]]) -> str:
+    """Ensure swap briefs never reinforce keeping the original performer's footage:
+    - replaced <Subject K> is explicitly stated to serve ONLY as the motion/pose/timing reference for substitution;
+    - source <Video 1> is marked `partially_preserved` (background/camera/timing kept, source performer substituted).
+    """
+    out = text
+    for incoming, fig in swap_pairs:
+        old_def = (
+            f"{fig.label} is {fig.descriptor} in {video_label}, the figure {incoming} replaces. "
+            f"{fig.label} does NOT appear in the target video: only its position in frame, its "
+            f"actions and its timing carry over to {incoming}."
+        )
+        new_def = (
+            f"{fig.label} is {fig.descriptor} in {video_label}, the figure {incoming} replaces. "
+            f"{fig.label} serves strictly as the motion, pose, position and timing reference for "
+            f"{incoming}'s substitution and does NOT appear in the target video."
+        )
+        out = out.replace(old_def, new_def)
+
+        ret_pat = re.compile(rf"^{re.escape(fig.label)}\s*(\([^)]*\)):\s*attribute_transfer\s*-\s*.*$", re.M)
+        out = ret_pat.sub(
+            f"{fig.label} \\1: attribute_transfer - {fig.label} serves only as the motion, pose, blocking "
+            f"and timing reference for {incoming}'s substitution; {incoming} takes over the position in frame, "
+            f"the actions and the timing of {fig.descriptor}, whose own appearance is not retained.",
+            out,
+        )
+
+    changes = ", ".join(
+        f"{inc} substitutes in place of {fig.label} (using {fig.label} solely as a motion reference)"
+        for inc, fig in swap_pairs
+    )
+    vid_pat = re.compile(rf"^{re.escape(video_label)}\s*\(source video editing\):\s*fully_preserved\s*-\s*.*$", re.M)
+    out = vid_pat.sub(
+        f"{video_label} (source video editing): partially_preserved - the background setting, lighting, "
+        f"camera framing, camera movement and timing are maintained while {changes}, and the replaced "
+        "source figure's original appearance is discarded.",
+        out,
+    )
+    return out
 
 
 def _validate(text: str, mode: Mode, frames: int, images: list, videos: list, audios: list,

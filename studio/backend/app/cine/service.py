@@ -25,6 +25,7 @@ from .motion import MODES as MOTION_MODES
 from .motion import motion_plan, motion_slice
 from .router import route
 from .sheets import sheet_maker
+from .slices import slice_maker, timeline_slice
 from .store import CineStore, NotFound
 
 log = logging.getLogger("studio.cine")
@@ -59,6 +60,7 @@ class CineService:
         self.store = CineStore(db)
         self.upload_api = upload_api
         self.make_sheet = sheet_maker(db)
+        self.make_slice = slice_maker(db)
         self._locks: dict[str, asyncio.Lock] = {}
         self._stitches: dict[str, asyncio.Task] = {}
         jobs.listeners.append(self.on_job_finished)
@@ -155,7 +157,8 @@ class CineService:
         for r in clip.get("refs") or []:
             up = self._upload(r["upload_id"])
             refs.append({**r, "thumb_url": (up or {}).get("thumb_url"), "url": (up or {}).get("url"),
-                         "name": (up or {}).get("name") or r.get("name")})
+                         "name": (up or {}).get("name") or r.get("name"),
+                         "duration_s": (up or {}).get("duration_s") or r.get("duration_s")})
         sig = clip.get("renderSig")
         stale = clip.get("stale", False) or any(
             t.status == "done" and (t.extra or {}).get("render_sig") not in (None, sig) for t in takes
@@ -695,22 +698,42 @@ class CineService:
             refs, router_log = route(clip_shots=local, scene_shots=scene["shots"], subjects=ctx["subjects"],
                                      uploads=ctx["uploads"], previous=previous_refs,
                                      retention_overrides=clip.get("retention") or {}, make_sheet=self.make_sheet,
-                                     motions=list(motion), performers=[h for m in motion.values() for h in m["performers"]])
+                                     motions=list(motion), performers=[h for m in motion.values() for h in m["performers"]],
+                                     split_long_videos=True)
             for r in refs:
-                m = motion.get(r.get("subject") or "")
-                if not m or r["kind"] != "video":
+                if r["kind"] != "video":
                     continue
-                r["performers"], r["motionMode"] = m["performers"], m["mode"]
-                r["figures"] = m["figures"]
-                if m["mode"] == "swap" and tier in cliplib.TIER_PIXELS:
-                    warnings.append(f"{tier.capitalize()} tier swap: the moves and outfits carry over, but faces are "
-                                    f"small at {tier} size and can stay the original dancers'. Render at the native "
-                                    "tier for faces that match the characters.")
-                dur = float((ctx["uploads"].get(r["upload_id"]) or {}).get("duration_s") or 0)
-                if kind == "scene" and dur:
-                    r["trim"], note = motion_slice(dur, clip["startS"] - lead / FPS, render / FPS)
-                    router_log.append(f"@{r['subject']}: this clip follows {r['trim'][0]:.2f}-{r['trim'][1]:.2f} s "
-                                      "of the motion video.")
+                m = motion.get(r.get("subject") or "")
+                if m:
+                    r["performers"], r["motionMode"] = m["performers"], m["mode"]
+                    r["figures"] = m["figures"]
+                    if m["mode"] == "swap" and tier in cliplib.TIER_PIXELS:
+                        warnings.append(f"{tier.capitalize()} tier swap: the moves and outfits carry over, but faces are "
+                                        f"small at {tier} size and can stay the original dancers'. Render at the native "
+                                        "tier for faces that match the characters.")
+                src_up = ctx["uploads"].get(r["upload_id"])
+                dur = float((src_up or {}).get("duration_s") or 0)
+                if kind == "scene" and dur and (m or dur > 15.05):
+                    rng, note = timeline_slice(dur, float(scene["durationS"]), float(clip["startS"]),
+                                               float(clip["endS"]), lead / FPS)
+                    sliced = self.make_slice(src_up, rng[0], rng[1]) if src_up else None
+                    if sliced and sliced["id"] != r["upload_id"]:
+                        r["source_upload_id"] = r["upload_id"]
+                        r["source_slice"] = rng
+                        r["upload_id"] = sliced["id"]
+                        r["duration_s"] = sliced.get("duration_s")
+                        r["name"] = sliced.get("name") or r.get("name")
+                        r.pop("trim", None)
+                        ctx["uploads"][sliced["id"]] = sliced
+                        router_log.append(
+                            f"@{r['subject']}: split {rng[0]:.2f}-{rng[1]:.2f} s "
+                            f"({float(sliced.get('duration_s') or 0):.2f} s) from {src_up.get('name') or src_up['id']} "
+                            f"into {sliced['id']}."
+                        )
+                    else:
+                        r["trim"] = rng
+                        router_log.append(f"@{r['subject']}: this clip follows {rng[0]:.2f}-{rng[1]:.2f} s "
+                                          "of the reference video.")
                     if note:
                         warnings.append(note)
         else:
