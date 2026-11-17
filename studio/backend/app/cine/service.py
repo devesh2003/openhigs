@@ -878,7 +878,8 @@ class CineService:
         job = self.jobs.jobs.get(src.get("selectedTake") or "")
         return src, (job if job and job.status == "done" else None)
 
-    def _enqueue_takes(self, clip: dict[str, Any], n: int, scene: dict[str, Any]) -> None:
+    def _enqueue_takes(self, clip: dict[str, Any], n: int, scene: dict[str, Any],
+                       seeds: list[int] | None = None) -> None:
         src_clip, src_take = self._guide_source(clip)
         if clip.get("guides") and src_take is None:
             clip["pendingTakes"] = n
@@ -905,7 +906,7 @@ class CineService:
         first = max([int(clip.get("takeCounter") or 0), *used]) + 1
         clip["takeCounter"] = first + n - 1
         for i in range(n):
-            seed = random.randint(0, 2 ** 31 - 1)
+            seed = int(seeds[i]) if seeds and i < len(seeds) else random.randint(0, 2 ** 31 - 1)
             job = Job(
                 id=new_id("j"), kind="clip", params={"scope": "studio", "clip_id": clip["id"], "prompt": label},
                 brief=clip["brief"], seed=seed, width=clip["width"], height=clip["height"],
@@ -956,8 +957,17 @@ class CineService:
         self.notify(project["id"], sid)
         return self.scene_api(self.store.scene(sid))
 
-    def render_clip(self, cid: str, takes: int | None = None) -> dict[str, Any]:
+    def render_clip(self, cid: str, takes: int | None = None, seeds: list[int] | None = None) -> dict[str, Any]:
         clip = self.store.clip(cid)
+        if seeds:
+            if clip.get("guides"):
+                raise StudioError("Fixed seeds are only for clips that do not continue another clip.")
+            if any(t.status in ACTIVE for t in self.takes_of(cid)):
+                raise StudioError("This clip is already rendering.")
+            scene = self.store.scene(clip["scene_id"])
+            self._enqueue_takes(clip, len(seeds), scene, seeds=seeds)
+            self.notify(scene["project_id"], scene["id"])
+            return self.scene_api(self.store.scene(scene["id"]))
         return self.render(clip["scene_id"], [cid], takes)
 
     def on_job_finished(self, job: Job) -> None:
