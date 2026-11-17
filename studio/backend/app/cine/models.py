@@ -16,7 +16,7 @@ SEAMS = ("cut-only", "allow-in-shot")
 # cuts: shots are camera cuts and clips split at them. continuous: the scene is one unbroken take whose
 # shots are beats joined by camera moves, and every clip opens on the previous take's last frames.
 CONTINUITY = ("cuts", "continuous")
-TIERS = ("native", "draft")
+TIERS = ("native", "draft", "rough")
 MASTER_TARGETS = ("none", "1080p", "2k")
 SUBJECT_KINDS = ("character", "product", "location", "prop", "style", "motion")
 MUSIC_MODES = ("h3", "none")

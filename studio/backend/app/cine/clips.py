@@ -46,14 +46,17 @@ def is_outside_trained(frames: int) -> bool:
     return not TRAINED_MIN_FRAMES <= frames <= TRAINED_MAX_FRAMES
 
 
+TIER_PIXELS = {"draft": 0.4e6, "rough": 0.23e6}
+
+
 def canvas(aspect: str, tier: str = "native") -> tuple[int, int]:
     """The generator's native canvas (config.DRAFT_SIZES, which the IC upscaler targets too), or a
-    0.4 MP draft-tier canvas with sides in multiples of 32."""
-    if tier != "draft":
+    0.4 MP draft / 0.23 MP rough canvas with sides in multiples of 32."""
+    if tier not in TIER_PIXELS:
         return tuple(config.DRAFT_SIZES[aspect])  # type: ignore[return-value]
     a, b = (float(x) for x in aspect.split(":"))
     ratio = a / b
-    h = math.sqrt(0.4e6 / ratio)
+    h = math.sqrt(TIER_PIXELS[tier] / ratio)
     return max(32, round(h * ratio / 32) * 32), max(32, round(h / 32) * 32)
 
 
@@ -184,8 +187,10 @@ def validate_clip(clip: dict[str, Any], cfg: dict[str, Any], *, ref_video_s: flo
     warnings = []
     if ref_video_s > REF_VIDEO_BUDGET_S + 0.05:
         warnings.append(f"Reference video totals {ref_video_s:.1f} s; H3 takes at most {REF_VIDEO_BUDGET_S:g} s.")
-    if cfg["output"].get("tier") == "draft" and has_refs:
-        warnings.append("Draft tier (0.4 MP) with references attached: references apply weakly.")
+    tier = cfg["output"].get("tier")
+    if tier in TIER_PIXELS and has_refs:
+        warnings.append(f"{tier.capitalize()} tier ({TIER_PIXELS[tier] / 1e6:g} MP) with references attached: "
+                        "references apply weakly.")
     seconds = (clip["endS"] - clip["startS"])
     if words and words > seconds * WORDS_PER_SECOND:
         warnings.append(f"{words} words of dialogue in {seconds:.1f} s is more than about "
