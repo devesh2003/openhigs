@@ -92,6 +92,7 @@ class CompileBody(BaseModel):
 class RenderBody(BaseModel):
     clipIds: list[str] | None = None
     takes: int | None = Field(default=None, ge=1, le=8)
+    seeds: list[int] | None = Field(default=None, max_length=8)  # clip renders only: one take per seed
 
 
 class StitchBody(BaseModel):
@@ -217,7 +218,7 @@ async def patch_clip(cid: str, body: dict[str, Any]):
 
 @router.post("/clips/{cid}/render")
 async def render_clip(cid: str, body: RenderBody):
-    return guard(svc().render_clip, cid, body.takes)
+    return guard(svc().render_clip, cid, body.takes, body.seeds)
 
 
 @router.delete("/clips/{cid}")
