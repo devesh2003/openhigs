@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import { Brain, Brush, ChevronDown, Clapperboard, Cpu, LibraryBig, Lock, Sparkles } from 'lucide-react'
+import { Brain, Brush, ChevronDown, Clapperboard, Cpu, FileText, LibraryBig, Lock, Sparkles } from 'lucide-react'
 import { isMock, settingsApi, type Effort, type LlmPatch, type Settings, type ThinkingUse } from '../api'
 import type { HealthState } from '../hooks/useBackend'
 import { cn } from '../lib/utils'
@@ -271,6 +271,9 @@ function StatusPopover({ pills, mock, llm }: { pills: PillInfo[]; mock: boolean;
   )
 }
 
+// Set in frontend/.env (not committed): the share link carries its own access token.
+const REPORT_URL: string | undefined = import.meta.env.VITE_REPORT_URL
+
 export type AppView = 'generate' | 'studio' | 'inpaint'
 
 const VIEWS: Array<{ value: AppView; label: string; icon: typeof Sparkles }> = [
@@ -381,6 +384,19 @@ export function TopBar({
           <LibraryBig className="size-3.5 shrink-0" />
           <span className="max-sm:hidden">Assets</span>
         </button>
+        {REPORT_URL && (
+          <a
+            href={REPORT_URL}
+            target="_blank"
+            rel="noopener noreferrer"
+            aria-label="QA report"
+            title="Before vs after QA report"
+            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-white/[0.08] bg-white/[0.03] px-2.5 text-[12.5px] font-medium text-white/75 transition hover:border-white/15 hover:bg-white/[0.07] hover:text-white max-sm:w-8 max-sm:justify-center max-sm:px-0 touch:h-10 max-sm:touch:w-10"
+          >
+            <FileText className="size-3.5 shrink-0" />
+            <span className="max-sm:hidden">Report</span>
+          </a>
+        )}
       </nav>
       <div className="ml-2 lg:hidden">
         <StatusPopover pills={allPills} mock={mock} llm={llm} />
