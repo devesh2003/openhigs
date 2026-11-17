@@ -8,7 +8,7 @@ export type Policy = 'auto' | 'fixed' | 'max'
 export type SeamMode = 'cut-only' | 'allow-in-shot'
 /** cuts: shots are camera cuts. continuous: one unbroken take; every clip continues the previous take. */
 export type Continuity = 'cuts' | 'continuous'
-export type Tier = 'native' | 'draft'
+export type Tier = 'native' | 'draft' | 'rough'
 export type MasterTarget = 'none' | '1080p' | '2k'
 export type Quality = 'fast' | 'standard' | 'high'
 export type CutResolution = 'draft' | '1080p' | '2k'

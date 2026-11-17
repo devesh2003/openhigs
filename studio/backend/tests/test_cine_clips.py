@@ -39,6 +39,15 @@ class GridTest(unittest.TestCase):
             self.assertEqual(clips.canvas(aspect), size, aspect)
         w, h = clips.canvas("16:9", "draft")
         self.assertTrue(w % 32 == 0 and h % 32 == 0 and w * h < 0.5e6)
+        rw, rh = clips.canvas("16:9", "rough")
+        self.assertTrue(rw % 32 == 0 and rh % 32 == 0 and rw * rh < w * h and rw * rh < 0.3e6)
+
+    def test_rough_tier_validates(self):
+        from app.cine.models import DEFAULT_CONFIG, deep_merge, validate_config
+        cfg = validate_config(deep_merge(DEFAULT_CONFIG, {"output": {"tier": "rough"}}))
+        self.assertEqual(cfg["output"]["tier"], "rough")
+        warnings = clips.validate_clip({"startS": 0, "endS": 10, "renderFrames": 243}, cfg, has_refs=True)
+        self.assertTrue(any("Rough tier" in w for w in warnings))
 
 
 def check_cover(test, plan, duration):

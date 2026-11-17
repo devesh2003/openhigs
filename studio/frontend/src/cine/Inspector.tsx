@@ -206,7 +206,7 @@ function ClipSizeTab({ studio, scene, clip }: { studio: StudioApi; scene: Scene 
           <Select ariaLabel="Output aspect" value={cfg.output.aspect} options={options.aspects.map((a) => ({ value: a, label: a }))} onChange={(a) => apply(['output', 'aspect'], a)} />
         </Field>
         <Field label="Tier" {...field(['output', 'tier'])}>
-          <Seg ariaLabel="Tier" value={cfg.output.tier} onChange={(t) => apply(['output', 'tier'], t)} options={options.tiers.map((t) => ({ value: t, label: t === 'native' ? 'Native' : 'Draft' }))} />
+          <Seg ariaLabel="Tier" value={cfg.output.tier} onChange={(t) => apply(['output', 'tier'], t)} options={options.tiers.map((t) => ({ value: t, label: t === 'native' ? 'Native' : t === 'rough' ? 'Rough' : 'Draft' }))} />
         </Field>
       </div>
       <Field label="Master target" {...field(['master', 'target'])}>
