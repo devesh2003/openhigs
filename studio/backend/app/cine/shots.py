@@ -410,6 +410,14 @@ async def plan_scene(scene: dict[str, Any], look: dict[str, Any], subjects: list
         for s in out["shots"]:
             if handle not in s["subjects"] and (not doers or doers & set(s["subjects"])):
                 s["subjects"].append(handle)
+    char_handles = {s["handle"] for s in relevant if s.get("kind") == "character"}
+    style_handles = [s["handle"] for s in relevant if s.get("kind") == "style"]
+    if style_handles and char_handles:
+        for s in out["shots"]:
+            if char_handles & set(s["subjects"]):
+                for sh in style_handles:
+                    if sh not in s["subjects"]:
+                        s["subjects"].append(sh)
     if record:
         out["confidential"] = record
         out["warnings"] = record.get("warnings", []) + out["warnings"]

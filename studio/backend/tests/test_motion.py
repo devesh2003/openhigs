@@ -149,9 +149,9 @@ class BriefTest(unittest.TestCase):
                                   refs=refs, subjects=subjects, look={}, audio={"music": "none"},
                                   plan={"summary": "@lena wears @style01 while dancing."})
         text = out["text"]
-        self.assertIn("<Subject 2> is the outfit and styling in <Picture 2>, with crimson silk evening dress, thin straps, worn by <Subject 1>.", text)
-        self.assertIn("<Subject 2> (appears in [Shot 1]): fully_preserved", text)
-        self.assertIn("wearing <Subject 2> and substituting in place of <Subject 3> from head to toe", text)
+        self.assertIn("<Subject 2> is the outfit and styling in <Picture 2>, with crimson silk evening dress, thin straps, passed across all scenes as the recurring style reference for <Subject 1>.", text)
+        self.assertIn("<Subject 2> (appears in [Shot 1]): partially_preserved", text)
+        self.assertIn("styled with <Subject 2> (adjusted, enhanced, changed, or removed as the scene requires) and substituting in place of <Subject 3> from head to toe", text)
         self.assertNotIn("style01", text)
         self.assertFalse([f for f in out["findings"] if f.startswith("ERROR")], out["findings"])
 

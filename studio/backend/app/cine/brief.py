@@ -208,7 +208,7 @@ def compile_brief(*, shots: list[dict[str, Any]], render_frames: int, lead_frame
             s_doc = by_handle.get(sh) or {}
             s_text = f"{s_doc.get('descriptor') or ''} {s_doc.get('details') or ''}"
             worn_in_prose = bool(re.search(
-                rf"\b(?:wear(?:s|ing)?|worn|dressed\s+in|clothed\s+in|attired\s+in|in)\s+(?:[^.!?]{{0,24}}\s+)?@{re.escape(sh)}\b",
+                rf"\b(?:wear(?:s|ing)?|worn|dressed\s+in|clothed\s+in|attired\s+in|styled\s+(?:in|with)|with)\s+(?:[^.!?]{{0,24}}\s+)?@{re.escape(sh)}\b",
                 prose_blob, re.I,
             ))
             if worn_in_prose or WEARABLE_STYLE_RE.search(s_text):
@@ -301,7 +301,10 @@ def compile_brief(*, shots: list[dict[str, Any]], render_frames: int, lead_frame
         if worn_lbls and lead_perf and beats:
             missing_worn = [wl for wl in worn_lbls if wl not in " ".join(beats)]
             if missing_worn:
-                beats[0] = f"{lead_perf} wears {' and '.join(missing_worn)}. {beats[0]}"
+                beats[0] = (
+                    f"With {' and '.join(missing_worn)} passed as {lead_perf}'s recurring style reference "
+                    f"(adjusted, enhanced, changed, or removed per the scene's actions), {_lower_lead(beats[0])}"
+                )
             for wl in worn_lbls:
                 if wl not in seen:
                     seen.append(wl)
@@ -342,7 +345,7 @@ def compile_brief(*, shots: list[dict[str, Any]], render_frames: int, lead_frame
         is_worn_style = h in wearable_styles
         raw_desc = (s.get("descriptor") or "").strip()
         desc = (raw_desc or "the outfit and styling") if is_worn_style else (raw_desc or h)
-        ret = "fully_preserved" if is_worn_style else (srcs[0]["retention"] if srcs else "fully_preserved")
+        ret = "partially_preserved" if is_worn_style else (srcs[0]["retention"] if srcs else "fully_preserved")
         sp = SubjectPlan(label=labels[h], kind="object" if is_worn_style else SUBJECT_KIND.get(s["kind"], "object"),
                          sources=[r["label"] for r in srcs], descriptor=desc,
                          attributes=attrs, retention=ret)
@@ -366,7 +369,11 @@ def compile_brief(*, shots: list[dict[str, Any]], render_frames: int, lead_frame
     worn_style_labels = [labels[sh] for sh in wearable_styles if sh in labels]
     summary = namer.sub(plan.get("summary") or "")
     if swap and swap_pairs:
-        worn_clause = f" wearing {' and '.join(worn_style_labels)} and" if worn_style_labels else ""
+        worn_clause = (
+            f" styled with {' and '.join(worn_style_labels)} (adjusted, enhanced, changed, or removed as the scene requires) and"
+            if worn_style_labels
+            else ""
+        )
         swap_clauses = ", ".join(
             f"{inc}{worn_clause if idx == 0 else ''} substituting in place of {fig.label} from head to toe"
             for idx, (inc, fig) in enumerate(swap_pairs)
@@ -475,11 +482,17 @@ def _refine_swap_prompt(
             w_pics = ", ".join(w_sp.sources)
             w_detail = f" ({', '.join(w_sp.attributes)})" if w_sp.attributes else ""
             def_pat = re.compile(rf"^{re.escape(w_lbl)} is ([^\n.]+)\.", re.M)
-            out = def_pat.sub(rf"{w_lbl} is \1, worn by {lead_incoming}.", out, count=1)
+            out = def_pat.sub(
+                rf"{w_lbl} is \1, passed across all scenes as the recurring style reference for {lead_incoming}.",
+                out,
+                count=1,
+            )
             w_ret_pat = re.compile(rf"^{re.escape(w_lbl)}\s*(\([^)]*\)):\s*\w+\s*-\s*.*$", re.M)
             out = w_ret_pat.sub(
-                f"{w_lbl} \\1: fully_preserved - the exact wardrobe, garment cut, colors, materials, and styling"
-                f"{w_detail} from {w_pics} are strictly preserved as worn by {lead_incoming} in every frame.",
+                f"{w_lbl} \\1: partially_preserved - {w_lbl} is passed across all scenes as the recurring style "
+                f"and wardrobe reference{w_detail} from {w_pics} for {lead_incoming}, applying to {lead_incoming} "
+                "and dynamically adjusting, enhancing, changing, shifting, or being removed as required by each "
+                "shot's scene and actions.",
                 out,
             )
 

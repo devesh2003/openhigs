@@ -207,6 +207,23 @@ class ConfidentialTest(unittest.TestCase):
         with self.assertRaises(hosted.HostedBlocked):
             asyncio.run(hosted.gemini_video({"id": "g", "key": "k", "effort": "low"}, "s", [], max_tokens=1, temperature=0))
 
+    def test_recurring_style_reference_passed_in_confidential_plan(self):
+        red = copy.deepcopy(REDACTED)
+        red["subjects"].append({"handle": "style01", "descriptor": "an evening outfit", "details": "silk straps"})
+        subs = [*SUBJECTS, {"handle": "style01", "kind": "style", "descriptor": "an evening outfit", "details": "silk straps"}]
+        h = Harness(redaction=red)
+        confidential.local_json = h.local_json
+        hosted._post = h.post
+        remote = settings.remote("planner")
+        raw, rec = asyncio.run(confidential.plan(SCENE, LOOK, subs, models.DEFAULT_AUDIO, [], "", False, remote))
+        self.assertEqual(rec["outcome"], "cloud")
+        sent_user = rec["sent"][0]["user"]
+        self.assertIn("Recurring style reference(s) passed across all scenes: @style01", sent_user)
+        self.assertIn("change, enhance, shift, or remove", sent_user)
+        self.assertIn("passed across ALL scenes", h.sent[0]["messages"][0]["content"])
+        self.assertEqual(h.inject_payloads[0]["subjects"][-1]["kind"], "style")
+        self.assertIn("Recurring style references", confidential.INJECT_SYSTEM)
+
 
 if __name__ == "__main__":
     unittest.main()
