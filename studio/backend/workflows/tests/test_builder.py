@@ -444,6 +444,7 @@ class ClipTests(BuilderTestCase):
         ref = builder.build_clip(clip(turbo=True, steps=8, mode="ref2va", images=[{"file": "a.png"}]))[0]
         self.assertEqual(ref["10"]["inputs"]["lora_name"], builder.TURBO_LORA_FL2VA)
         self.assertEqual(ref["14"]["class_type"], "ManualSigmas")
+        self.assertEqual(set(ref["14"]["inputs"]), {"sigmas"})
         self.assertEqual(ref["15"]["inputs"]["sigmas"], ["14", 0])
         with self.assertRaises(ValueError):
             builder.build_clip(clip(turbo=True, guides=[{"file": "e.png", "kind": "image", "frame_idx": 0}]))

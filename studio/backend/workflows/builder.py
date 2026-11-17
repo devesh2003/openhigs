@@ -342,7 +342,8 @@ def _add_style_loras(g: dict, p: dict) -> None:
                   "inputs": {"model": src, "lora_name": name, "strength_model": strength}}
         src = [nid, 0]
     g[_D_GUIDER]["inputs"]["model"] = src
-    g[_D_SCHED]["inputs"]["model"] = src
+    if g[_D_SCHED]["class_type"] != "ManualSigmas":  # a fixed sigma grid takes no model
+        g[_D_SCHED]["inputs"]["model"] = src
 
 
 def _guides(p: dict, frames: int) -> list[dict]:
