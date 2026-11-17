@@ -42,6 +42,12 @@ class GridTest(unittest.TestCase):
         rw, rh = clips.canvas("16:9", "rough")
         self.assertTrue(rw % 32 == 0 and rh % 32 == 0 and rw * rh < w * h and rw * rh < 0.3e6)
 
+    def test_hyperflow_sampling(self):
+        from app.cine.models import DEFAULT_CONFIG, deep_merge, sampling_plan, validate_config
+        cfg = validate_config(deep_merge(DEFAULT_CONFIG, {"sampling": {"hyperflow": True}}))
+        self.assertEqual(sampling_plan(cfg, has_refs=True, has_guides=False), (8, True, "fast"))
+        self.assertFalse(sampling_plan(cfg, has_refs=True, has_guides=True)[1])
+
     def test_rough_tier_validates(self):
         from app.cine.models import DEFAULT_CONFIG, deep_merge, validate_config
         cfg = validate_config(deep_merge(DEFAULT_CONFIG, {"output": {"tier": "rough"}}))
