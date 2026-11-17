@@ -24,6 +24,9 @@ QUALITIES = ("fast", "standard", "high")
 # (text-only clip, clip with references or anchored frames). Fast on a text-only clip uses the
 # turbo LoRA at 8 steps; with references it stays off the LoRA, which barely applies them.
 QUALITY_STEPS = {"fast": (8, 12), "standard": (20, 25), "high": (30, 35)}
+# sampling.hyperflow: the HyperFlow 8-step LoRA on every clip without guides, references included
+# (opt-in while it is being measured on swaps).
+HYPERFLOW_STEPS = 8
 
 
 def is_continuous(cfg: dict[str, Any]) -> bool:
@@ -34,6 +37,8 @@ def sampling_plan(cfg: dict[str, Any], has_refs: bool, has_guides: bool) -> tupl
     """(steps, turbo, quality) for a clip under a resolved config."""
     s = cfg["sampling"]
     quality = s.get("quality") or "standard"
+    if s.get("hyperflow") and not has_guides:
+        return (int(s["steps"]) if s.get("steps") else HYPERFLOW_STEPS), True, "fast"
     if s.get("turbo") and quality == "standard":
         quality = "fast"
     turbo = quality == "fast" and not has_refs and not has_guides
@@ -152,6 +157,8 @@ def validate_config(cfg: dict[str, Any]) -> dict[str, Any]:
         raise ConfigError(f"sampling.quality must be one of {QUALITIES}")
     if s.get("steps") is not None and not 4 <= int(s["steps"]) <= 50:
         raise ConfigError("sampling.steps must be 4-50")
+    if not isinstance(s.get("hyperflow", False), bool):
+        raise ConfigError("sampling.hyperflow is true or false")
     if not 1 <= int(cfg["takes"]) <= 8:
         raise ConfigError("takes must be 1-8")
     if cfg["master"]["target"] not in MASTER_TARGETS:

@@ -43,6 +43,10 @@ TURBO_LORA_STRENGTH = 1.0
 # frame jobs) for fl2va; the ref2v turbo on the frames model rendered softer in the overnight A/B.
 TURBO_LORA_REF2VA = "minimax_h3_ref2v_turbo_4step_v0.1_comfyui_bf16.safetensors"
 TURBO_LORA_FL2VA = "minimax_h3_hyperflow_8step_v1.0_comfyui_pruned_bf16.safetensors"
+# HyperFlow is one file for t2va, fl2va and ref2va (upstream loads it onto the reference transformer
+# for ref2va); its trained 8-step grid, video shift included, replaces the scheduler on ref2va clips.
+HYPERFLOW_SIGMAS = "1.0, 0.9939097854, 0.9842874953, 0.9660637197, 0.9230769231, 0.8349423898, 0.6968520491, 0.4687533149, 0.0"
+HYPERFLOW_STEPS = 8
 BRIEF_SEED_MAX = 0xFFFFFFFFFFFFFF      # OpenH3IRCompile.seed max
 NOISE_SEED_MAX = 0xFFFFFFFFFFFFFFFF    # RandomNoise.noise_seed max
 
@@ -143,7 +147,8 @@ def build_clip(p: dict) -> tuple[dict, dict]:
     `brief` is the final H3 prompt, used verbatim. mode 'ref2va' renders from references
     (images / videos / audios); 'fl2va' takes none. `guides` anchor frames or clips of earlier
     renders at `frame_idx` (negative counts from the end) through chained MiniMaxH3AddGuide nodes.
-    turbo (the 4-step LoRA) is only allowed for fl2va without guides.
+    turbo (the HyperFlow 8-step LoRA) is only allowed without guides; on ref2va at 8 steps it samples
+    on HyperFlow's own sigma grid.
     """
     brief = _require_str(p, "brief")
     mode = _choice(p.get("mode"), CLIP_MODES, "mode")
@@ -162,8 +167,8 @@ def build_clip(p: dict) -> tuple[dict, dict]:
     if ref_image_size:
         _choice(ref_image_size, ("match", "max"), "ref_image_size")
 
-    if turbo and (mode != "fl2va" or guides):
-        raise ValueError("turbo is only available for fl2va clips without guides")
+    if turbo and guides:
+        raise ValueError("turbo is only available for clips without guides")
 
     g = _template("draft_raw.json")
     g[_RAW_PROMPT]["inputs"]["value"] = brief
@@ -221,6 +226,9 @@ def build_clip(p: dict) -> tuple[dict, dict]:
     else:
         _bypass(g, _D_LORA, [_RAW_UNET, 0])
     g[_D_SCHED]["inputs"]["steps"] = steps
+    if turbo and mode == "ref2va" and steps == HYPERFLOW_STEPS:
+        g[_D_SCHED] = {"class_type": "ManualSigmas", "_meta": {"title": "HyperFlow 8-step sigmas"},
+                       "inputs": {"sigmas": HYPERFLOW_SIGMAS}}
     g[_D_NOISE]["inputs"]["noise_seed"] = _noise_seed(p)
     g[_D_SAVE]["inputs"]["filename_prefix"] = _output_prefix(p)
     _add_style_loras(g, p)
