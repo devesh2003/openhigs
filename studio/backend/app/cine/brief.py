@@ -378,6 +378,7 @@ def compile_brief(*, shots: list[dict[str, Any]], render_frames: int, lead_frame
     text = rendered.prompt
     if swap and swap_pairs:
         text = _refine_swap_prompt(text, swap["label"], swap_pairs)
+    text = _clean_unicode_hazards(text)
 
     warnings = []
     for shot in shots:
@@ -436,6 +437,17 @@ def _refine_swap_prompt(text: str, video_label: str, swap_pairs: list[tuple[str,
         out,
     )
     return out
+
+
+def _clean_unicode_hazards(text: str) -> str:
+    try:
+        from h3ir.validate import UNICODE_HAZARDS
+        for bad, good in UNICODE_HAZARDS.items():
+            if bad in text:
+                text = text.replace(bad, good)
+    except Exception:
+        pass
+    return text
 
 
 def _validate(text: str, mode: Mode, frames: int, images: list, videos: list, audios: list,
