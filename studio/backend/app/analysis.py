@@ -10,7 +10,9 @@ from __future__ import annotations
 import asyncio
 import base64
 import io
+import json
 import logging
+import re
 import time
 from pathlib import Path
 from typing import Any
@@ -201,6 +203,187 @@ IDENTITY_PROMPT = (
     "identity. One line: a short noun phrase first (for example 'a young woman' or 'a red ceramic mug'), then a "
     "comma and the identifying details: hair, face, skin tone, build, clothing, colours, materials. Only what "
     "is visible; no pose, background, brands or speculation. Under 45 words.")
+
+CHAR_SUBJECT_SYSTEM = (
+    "You are a forensic casting and visual-continuity specialist on a private local GPU describing ONE recurring "
+    "character from their attached reference image(s) so a video generation and character-substitution model "
+    "reproduces their exact physical identity from head to toe in every frame.\n"
+    "If multiple reference images are provided, synthesize all visible details across them into one unified "
+    "description of that same recurring person (anchored by Picture 1; ignore any secondary person, background, "
+    "or reference-sheet borders and labels).\n"
+    "Return JSON with:\n"
+    "- `descriptor`: a concise lowercase-leading noun phrase (4-10 words) naming apparent adult age range, gender, "
+    "complexion, and overall physique (e.g. 'a slender young woman in her mid-twenties').\n"
+    "- `details`: a thorough, comma-separated inventory of permanent physical and anatomical features ordered "
+    "strictly from TOP TO BOTTOM (90-145 words, under 980 characters), covering every visible region in order:\n"
+    "  1. Top and hair: hair color, undertones or highlights, length, texture, volume, parting, hairline, and how "
+    "it falls around the head, face, neck, and shoulders;\n"
+    "  2. Face and head: face shape, forehead, eyebrows (shape, thickness, arch), eye shape and eye color, lashes, "
+    "nose bridge and tip, cheekbones, lips and mouth shape and fullness, jawline, chin;\n"
+    "  3. Skin and complexion: exact skin tone, undertone, complexion smoothness, and any permanent marks, "
+    "freckles, moles, or tattoos;\n"
+    "  4. Neck, shoulders, and arms: neck length and contour, collarbone definition, shoulder width and slope, "
+    "upper arms, forearms, wrists, and hands proportions;\n"
+    "  5. Chest and upper torso: chest, bust, or pectoral size, shape, fullness, cleavage or upper-chest contour, "
+    "and ribcage build;\n"
+    "  6. Midsection, waist, and abdomen: torso length, waist taper and definition, stomach and abdomen contour;\n"
+    "  7. Hips, pelvis, glutes, and lower body to the bottom: hip width and curve, pelvic and lower-body "
+    "anatomical features if visible, glutes and buttocks shape and fullness, thighs, knees, calves, legs, ankles, "
+    "and feet all the way to the bottom.\n"
+    "Rules: Describe permanent physical and anatomical traits ONLY. Omit temporary camera pose, stance, gesture, "
+    "and gaze (avoid phrases like 'looking at the camera', 'arms crossed', 'standing pose'). Omit psychological "
+    "or personality words (avoid 'confident', 'determined', 'proud', 'exuding'). Omit reference-sheet grids or "
+    "studio backdrops. Where clothing covers part of the body, describe the visible body shape, proportions, and "
+    "contours rather than temporary outfits unless wardrobe is the sole visible cue. Phrase everything positively "
+    "(avoid 'no', 'not', 'without', 'never') using plain ASCII punctuation."
+)
+
+GENERIC_SUBJECT_SYSTEM = (
+    "You are a visual-continuity specialist on a private local GPU describing a recurring {kind} from its "
+    "attached reference image(s) for a video generation model.\n"
+    "Return JSON with:\n"
+    "- `descriptor`: a concise lowercase-leading noun phrase (3-9 words, e.g. 'a brushed-aluminium espresso cup').\n"
+    "- `details`: a thorough, comma-separated inventory of permanent visual features ordered from top to bottom "
+    "(50-110 words, under 800 characters): overall geometry and proportions, silhouette, primary and secondary "
+    "colors, materials, surface textures and finish, structural parts from top to base, and distinctive markings "
+    "or trim. Describe only visible permanent features, phrased positively (avoid 'no', 'not', 'without', 'never') "
+    "with plain ASCII punctuation; omit camera angle and background."
+)
+
+SUBJECT_DESCRIPTION_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "additionalProperties": False,
+    "required": ["descriptor", "details"],
+    "properties": {
+        "descriptor": {"type": "string"},
+        "details": {"type": "string"},
+    },
+}
+
+_ASCII_PUNCT = str.maketrans({
+    "\u2018": "'", "\u2019": "'", "\u201c": '"', "\u201d": '"',
+    "\u2013": "-", "\u2014": "-", "\u00a0": " ",
+})
+_NEG_REWRITES = (
+    (re.compile(r"\bwithout any\b", re.I), "free of extra"),
+    (re.compile(r"\bwithout\b", re.I), "keeping aside"),
+    (re.compile(r"\bno other\b", re.I), "only those"),
+)
+
+
+def _clean_subject_text(text: str, max_chars: int) -> str:
+    out = re.sub(r"\s+", " ", (text or "").translate(_ASCII_PUNCT)).strip().strip('"').rstrip(".")
+    for pat, repl in _NEG_REWRITES:
+        out = pat.sub(repl, out)
+    if len(out) <= max_chars:
+        return out
+    cut = out[:max_chars]
+    comma = cut.rfind(",")
+    return (cut[:comma] if comma >= max_chars // 2 else cut).rstrip(" ,;-.")
+
+
+def _parse_json_obj(raw: str) -> dict[str, Any]:
+    cleaned = re.sub(r"<think>.*?</think>", "", raw or "", flags=re.S).strip()
+    fenced = re.search(r"```(?:json)?\s*(.*?)```", cleaned, flags=re.S)
+    if fenced:
+        cleaned = fenced.group(1).strip()
+    s, e = cleaned.find("{"), cleaned.rfind("}")
+    if s < 0 or e <= s:
+        raise ValueError("vision model returned no JSON object")
+    return json.loads(cleaned[s : e + 1])
+
+
+def _image_data_url(path: Path, max_side: int = 1024) -> str:
+    with Image.open(path) as im:
+        rgb = im.convert("RGB")
+        rgb.thumbnail((max_side, max_side))
+        buf = io.BytesIO()
+        rgb.save(buf, "JPEG", quality=90)
+    return "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode()
+
+
+async def describe_subject(
+    kind: str,
+    paths: list[Path],
+    *,
+    existing_descriptor: str = "",
+    existing_details: str = "",
+) -> dict[str, str]:
+    """Generate `descriptor` and full top-to-bottom `details` from attached reference image(s) on the local VLM."""
+    if not paths:
+        raise ValueError("At least one reference image is required")
+    if config.MOCK:
+        if kind == "character":
+            return {
+                "descriptor": "a slender young adult with balanced proportions",
+                "details": (
+                    "shoulder-length dark hair parted at the center, oval face with arched brows and brown eyes, "
+                    "straight nose bridge and full lips, warm medium skin tone, slender neck and defined collarbones, "
+                    "proportioned chest and upper torso, tapered waist and flat abdomen, curved hips and toned legs "
+                    "down to the ankles and feet"
+                ),
+            }
+        return {
+            "descriptor": f"a reference {kind}",
+            "details": "clean geometry from top to base, matte finish, balanced proportions",
+        }
+
+    t0 = time.monotonic()
+    is_char = kind == "character"
+    system = CHAR_SUBJECT_SYSTEM if is_char else GENERIC_SUBJECT_SYSTEM.format(kind=kind)
+    user_parts: list[dict[str, Any]] = []
+    if existing_descriptor.strip() or existing_details.strip():
+        user_parts.append({
+            "type": "text",
+            "text": (
+                "Optional existing notes (keep any permanent physical facts consistent with the images, and write "
+                "a complete top-to-bottom description grounded in the attached images): "
+                f"descriptor={existing_descriptor.strip()!r}, details={existing_details.strip()!r}."
+            ),
+        })
+    for idx, p in enumerate(paths[:6], start=1):
+        label = (
+            f"Reference Picture {idx} of the target character (inspect hair, face, skin, neck, shoulders, chest, "
+            "torso, waist, hips, and lower body down to the bottom):"
+            if is_char
+            else f"Reference Picture {idx} of the {kind}:"
+        )
+        user_parts.append({"type": "text", "text": label})
+        user_parts.append({"type": "image_url", "image_url": {"url": _image_data_url(p, max_side=1024)}})
+    user_parts.append({"type": "text", "text": "Reply with JSON only matching the schema."})
+
+    body: dict[str, Any] = {
+        "model": config.LLM_MODEL,
+        "temperature": 0.1,
+        "max_tokens": 1100,
+        "chat_template_kwargs": {"enable_thinking": False},
+        "response_format": {
+            "type": "json_schema",
+            "json_schema": {"name": "subject_description", "schema": SUBJECT_DESCRIPTION_SCHEMA, "strict": True},
+        },
+        "messages": [
+            {"role": "system", "content": system},
+            {"role": "user", "content": user_parts},
+        ],
+    }
+    headers = {"Authorization": f"Bearer {config.LLM_API_KEY}"} if config.LLM_API_KEY else {}
+    async with httpx.AsyncClient(timeout=180.0) as client:
+        r = await client.post(f"{config.LLM_BASE_URL}/chat/completions", json=body, headers=headers)
+    if r.status_code != 200:
+        raise RuntimeError(f"Vision model returned HTTP {r.status_code}")
+    raw = (r.json()["choices"][0]["message"].get("content") or "").strip()
+    parsed = _parse_json_obj(raw)
+    desc = _clean_subject_text(str(parsed.get("descriptor") or existing_descriptor), 180)
+    if desc and desc.split(" ", 1)[0] in ("A", "An", "The"):
+        desc = desc[0].lower() + desc[1:]
+    details = _clean_subject_text(str(parsed.get("details") or existing_details), 1050)
+    if not desc and not details:
+        raise RuntimeError("Vision model returned an empty description")
+    log.info(
+        "subject description (%s, %d image(s)) done in %.1f s (%d + %d chars)",
+        kind, len(paths[:6]), time.monotonic() - t0, len(desc), len(details),
+    )
+    return {"descriptor": desc, "details": details}
 
 
 async def describe_identity(path: Path) -> str | None:

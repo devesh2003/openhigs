@@ -150,6 +150,11 @@ async def patch_subject(sid: str, body: SubjectBody):
     return guard(svc().patch_subject, sid, body.model_dump(exclude_unset=True))
 
 
+@router.post("/subjects/{sid}/describe")
+async def describe_subject(sid: str):
+    return await aguard(svc().describe_subject(sid))
+
+
 @router.delete("/subjects/{sid}")
 async def delete_subject(sid: str):
     guard(svc().delete_subject, sid)

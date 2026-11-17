@@ -708,18 +708,21 @@ def _edit_brief(refs: dict, prompt: str) -> str:
             defs.append(f"{me} is the person in {pic}. {me} takes the place of {gone} in {clip}, keeping that "
                         "figure's position in frame, actions and timing.")
             changes.append(f"{me} takes the place of {gone}")
-        retention.append(f"{me} (appears in [Shot 1]): fully_preserved - the exact facial identity, facial structure, "
-                         f"eyes, nose, lips, skin tone, hair, and physical build of the person in {pic} are strictly preserved.")
+        retention.append(f"{me} (appears in [Shot 1]): fully_preserved - the complete head-to-toe physical identity, "
+                         f"including top hair, exact facial identity, facial structure, eyes, nose, lips, skin tone, "
+                         f"neck, shoulders, chest, torso, waist, hips, legs, and all lower-body features to the bottom "
+                         f"of the person in {pic}, is strictly preserved.")
     for k, (pic, r) in enumerate(x for x in swaps if x[1]["role"] == "replacement_subject"):
         gone, me = f"<Subject {n_in + 1 + k}>", f"<Subject {swaps.index((pic, r)) + 1}>"
         who = r["replaces"] or "the person"
         defs.append(f"{gone} is {who} in {clip}, the figure {me} replaces. {gone} is an absent motion donor that "
-                    f"serves strictly as the motion, pose, position and timing reference for {me}'s substitution and "
-                    "does NOT appear in the target video.")
+                    f"serves strictly as the motion, pose, position and timing reference for {me}'s head-to-toe "
+                    "substitution and does NOT appear in the target video.")
         retention.append(f"{gone} (absent motion donor from {clip}): attribute_transfer - {gone} does not appear in "
                          f"the target video and serves strictly as the motion, pose, blocking and timing donor for "
-                         f"{me}'s substitution; {me} takes over the position in frame, actions and timing of {who}, "
-                         "whose own appearance is not retained.")
+                         f"{me}'s head-to-toe substitution; {me} takes over the position in frame, actions and timing "
+                         f"of {who}, whose own hair, facial, chest, torso, and full-body appearance from head to toe "
+                         "are discarded and not retained.")
     defs += [f"{p} is a reference for the target video." for p in others]
     defs.append(f"{clip} is the source video for the target video edit.")
     for k, (pic, _) in enumerate(swaps):

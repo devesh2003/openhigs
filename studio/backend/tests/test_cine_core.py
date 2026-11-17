@@ -205,5 +205,70 @@ class PlannerTest(unittest.TestCase):
             models.resolve_config({"config": {"clip": {"continuity": "oner"}}})
 
 
+class SubjectAutoDescribeTest(unittest.TestCase):
+    def test_describe_subject_endpoint_and_clip_refresh(self):
+        from unittest.mock import patch
+        from app import analysis, config
+        from app.cine.service import CineService, StudioError
+        from app.db import Database
+
+        class DummyJobs:
+            def __init__(self):
+                self.jobs = {}
+                self.listeners = []
+
+        class DummyBus:
+            def publish(self, msg):
+                pass
+
+        with tempfile.TemporaryDirectory() as td:
+            tpath = Path(td)
+            db = Database(tpath / "test.db")
+            uploads_dir = tpath / "uploads"
+            uploads_dir.mkdir()
+            img_path = uploads_dir / "u_img1.png"
+            Image.new("RGB", (256, 384), (180, 140, 120)).save(img_path)
+            db.save_upload({
+                "id": "u_img1", "name": "ref.png", "ext": "png", "kind": "image",
+                "width": 256, "height": 384, "size": img_path.stat().st_size, "created_at": 1.0,
+            })
+
+            svc = CineService(db, DummyJobs(), DummyBus(), lambda u: {**u, "url": f"/u/{u['id']}", "thumb_url": f"/u/{u['id']}"})
+            pid = svc.create_project("Test")["project"]["id"]
+            sub = svc.create_subject(pid, {"handle": "hero", "kind": "character"})
+
+            # Without attached images, describe_subject raises a StudioError
+            with self.assertRaises(StudioError):
+                asyncio.run(svc.describe_subject(sub["id"]))
+
+            svc.patch_subject(sub["id"], {"assets": ["u_img1"]})
+            sc = svc.create_scene(pid, {
+                "title": "S1",
+                "prompt": "@hero stands on the balcony.",
+                "durationS": 6.0,
+                "shots": [{
+                    "idx": 0, "startS": 0.0, "framing": "medium", "movement": "static",
+                    "subjects": ["hero"], "action": "@hero looks across the balcony.",
+                    "performance": [], "dialogue": [], "sound": "",
+                }],
+            })
+            svc.compile(sc["id"])
+
+            with patch.object(config, "UPLOADS_DIR", uploads_dir), patch.object(config, "MOCK", True):
+                enriched = asyncio.run(svc.describe_subject(sub["id"]))
+
+            self.assertIn("slender young adult", enriched["descriptor"])
+            self.assertIn("chest and upper torso", enriched["details"])
+            self.assertIn("hips and toned legs down to the ankles and feet", enriched["details"])
+            # Compiled clip brief refreshes automatically with the new head-to-toe details
+            updated_scene = svc.bundle(pid)["scenes"][0]
+            self.assertIn("chest and upper torso", updated_scene["clips"][0]["brief"])
+
+        cleaned = analysis._clean_subject_text("“dark hair”, toned torso — without any blemishes.", 500)
+        self.assertNotIn("without", cleaned)
+        self.assertNotIn("“", cleaned)
+        self.assertNotIn("—", cleaned)
+
+
 if __name__ == "__main__":
     unittest.main()

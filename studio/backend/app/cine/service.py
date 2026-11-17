@@ -248,9 +248,10 @@ class CineService:
             if body["kind"] not in SUBJECT_KINDS:
                 raise StudioError(f"kind must be one of {SUBJECT_KINDS}")
             s["kind"] = body["kind"]
-        for key in ("descriptor", "details"):
-            if body.get(key) is not None:
-                s[key] = str(body[key]).strip()[:600]
+        if body.get("descriptor") is not None:
+            s["descriptor"] = str(body["descriptor"]).strip()[:240]
+        if body.get("details") is not None:
+            s["details"] = str(body["details"]).strip()[:1200]
         if body.get("motionMode") is not None:
             if body["motionMode"] not in MOTION_MODES:
                 raise StudioError(f"motionMode must be one of {MOTION_MODES}")
@@ -293,6 +294,11 @@ class CineService:
         self.notify(pid)
         return self.subject_api(s)
 
+    def _refresh_project_clips(self, pid: str) -> None:
+        for sc in self.store.scenes(pid):
+            if sc.get("shots"):
+                self._refresh_clips(sc["id"])
+
     def patch_subject(self, sid: str, body: dict[str, Any]) -> dict[str, Any]:
         s = self.store.subject(sid)
         try:
@@ -300,6 +306,43 @@ class CineService:
         except ConfigError as e:
             raise StudioError(str(e)) from e
         self.store.save_subject(s)
+        if any(k in body for k in ("descriptor", "details", "assets", "voice", "motionMode", "motionWho", "pinned")):
+            self._refresh_project_clips(s["project_id"])
+        self.notify(s["project_id"])
+        return self.subject_api(s)
+
+    async def describe_subject(self, sid: str) -> dict[str, Any]:
+        from .. import analysis
+
+        s = self.store.subject(sid)
+        image_uploads = []
+        image_paths = []
+        for uid in s.get("assets") or []:
+            up = self.db.get_upload(uid)
+            if up and up.get("kind") == "image":
+                p = config.UPLOADS_DIR / f"{up['id']}.{up['ext']}"
+                if p.exists():
+                    image_uploads.append(up)
+                    image_paths.append(p)
+        if not image_paths:
+            raise StudioError("Attach at least one reference image first.")
+        try:
+            out = await analysis.describe_subject(
+                s.get("kind") or "character",
+                image_paths,
+                existing_descriptor=s.get("descriptor") or "",
+                existing_details=s.get("details") or "",
+            )
+        except Exception as e:
+            log.warning("describe_subject(%s) failed: %s", sid, e)
+            raise StudioError(f"Could not generate description from attached images ({e}).") from e
+        s["descriptor"] = str(out.get("descriptor") or s.get("descriptor") or "").strip()[:240]
+        s["details"] = str(out.get("details") or s.get("details") or "").strip()[:1200]
+        if s["descriptor"]:
+            s["autoDescriptor"] = s["descriptor"]
+            s["autoFor"] = image_uploads[0]["id"]
+        self.store.save_subject(s)
+        self._refresh_project_clips(s["project_id"])
         self.notify(s["project_id"])
         return self.subject_api(s)
 
@@ -444,7 +487,7 @@ class CineService:
         from .. import analysis
         used = {s["handle"] for s in shotlib.relevant_subjects(scene, subjects)}
         for s in subjects:
-            if s["handle"] not in used or s["kind"] not in ("character", "product", "prop") or (s.get("descriptor") or "").strip():
+            if s["handle"] not in used or s["kind"] not in ("character", "product", "prop", "style") or (s.get("descriptor") or "").strip():
                 continue
             hero = next((self.db.get_upload(a) for a in s.get("assets") or []
                          if (self.db.get_upload(a) or {}).get("kind") == "image"), None)

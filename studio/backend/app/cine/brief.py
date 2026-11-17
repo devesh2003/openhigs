@@ -24,6 +24,12 @@ from .models import FPS
 
 COMPILER_VERSION = "cine-1"
 SUBJECT_KIND = {"character": "person", "product": "object", "prop": "object", "location": "environment"}
+WEARABLE_STYLE_RE = re.compile(
+    r"\b(?:wear(?:s|ing)?|worn|dressed\s+in|clothed\s+in|attired\s+in|styled\s+in|"
+    r"outfit|wardrobe|attire|garment|clothing|clothes|costume|dress|top|skirt|lingerie|"
+    r"bikini|suit|bra|bodysuit|shirt|blouse|corset|pants|jeans|shorts|robe|heels|boots|stockings)\b",
+    re.I,
+)
 DETERMINERS = ("A ", "An ", "The ")
 SPEAKS_RE = re.compile(r'@speaks[(]".*?"[)]', re.S)
 HANDLE_RE = re.compile(r"@([A-Za-z0-9][A-Za-z0-9_-]{0,31})")
@@ -191,12 +197,32 @@ def compile_brief(*, shots: list[dict[str, Any]], render_frames: int, lead_frame
     swap = next((r for r in performed if r.get("motionMode", "swap") == "swap"), None)
     swapped_in = set(swap["performers"]) if swap else set()
 
+    # A `style` subject that defines wearable attire/wardrobe (or is worn in the shots/summary) must
+    # bind as Role.SUBJECT (<Subject N>, fully_preserved) rather than Role.STYLE (which tells H3 NOT to
+    # reproduce the picture's contents and drops subject details).
+    prose_blob = " ".join([str(plan.get("summary") or ""), *(str(sh.get("action") or "") for sh in shots)])
+    wearable_styles: set[str] = set()
+    for r in images:
+        sh = r.get("subject")
+        if r["role"] == "style" and sh:
+            s_doc = by_handle.get(sh) or {}
+            s_text = f"{s_doc.get('descriptor') or ''} {s_doc.get('details') or ''}"
+            worn_in_prose = bool(re.search(
+                rf"\b(?:wear(?:s|ing)?|worn|dressed\s+in|clothed\s+in|attired\s+in|in)\s+(?:[^.!?]{{0,24}}\s+)?@{re.escape(sh)}\b",
+                prose_blob, re.I,
+            ))
+            if worn_in_prose or WEARABLE_STYLE_RE.search(s_text):
+                wearable_styles.add(sh)
+
+    def _is_subject_ref(r: dict[str, Any]) -> bool:
+        return r["role"] in SUBJECT_KIND or (r["role"] == "style" and r.get("subject") in wearable_styles)
+
     manifest: list[ManifestEntry] = []
     for slot, r in enumerate(images + videos + audios, start=1):
         kind = AssetKind(r["kind"])
         if r["role"] == "voice":
             role = Role.VOICE_TIMBRE
-        elif r["role"] == "style":
+        elif r["role"] == "style" and r.get("subject") not in wearable_styles:
             role = Role.STYLE
         elif r is swap:
             role = Role.EDIT_SOURCE
@@ -217,7 +243,7 @@ def compile_brief(*, shots: list[dict[str, Any]], render_frames: int, lead_frame
     subject_order: list[str] = []
     for r in images + videos:
         h = r.get("subject")
-        if h and r["role"] in SUBJECT_KIND and h not in subject_order:
+        if h and _is_subject_ref(r) and h not in subject_order:
             subject_order.append(h)
     labels = {h: f"<Subject {i + 1}>" for i, h in enumerate(subject_order)}
     names = dict(labels) if ref2va else {}
@@ -270,6 +296,15 @@ def compile_brief(*, shots: list[dict[str, Any]], render_frames: int, lead_frame
                                                           voiceover=bool(d.get("voiceover"))), sp))
             beats.append(" ".join(p for p in parts if p))
             seen += [labels[h] for h in shot.get("subjects") or [] if h in labels and labels[h] not in seen]
+        worn_lbls = [labels[sh] for sh in wearable_styles if sh in labels]
+        lead_perf = next((labels[p] for p in swap["performers"] if p in labels), None)
+        if worn_lbls and lead_perf and beats:
+            missing_worn = [wl for wl in worn_lbls if wl not in " ".join(beats)]
+            if missing_worn:
+                beats[0] = f"{lead_perf} wears {' and '.join(missing_worn)}. {beats[0]}"
+            for wl in worn_lbls:
+                if wl not in seen:
+                    seen.append(wl)
         plans.append(ShotPlan(n=1, start_ms=0, end_ms=total_ms, subjects=seen, body=" ".join(beats),
                               word_target=120 * len(shots)))
     elif continuous and shots:
@@ -302,11 +337,15 @@ def compile_brief(*, shots: list[dict[str, Any]], render_frames: int, lead_frame
     subject_plans = []
     for h in subject_order:
         s = by_handle.get(h, {"handle": h, "kind": "prop"})
-        srcs = [r for r in images + videos if r.get("subject") == h and r["role"] in SUBJECT_KIND]
+        srcs = [r for r in images + videos if r.get("subject") == h and _is_subject_ref(r)]
         attrs = [a.strip() for a in re.split(r"[,;]\s*", s.get("details") or "") if a.strip()]
-        sp = SubjectPlan(label=labels[h], kind=SUBJECT_KIND.get(s["kind"], "object"),
-                         sources=[r["label"] for r in srcs], descriptor=(s.get("descriptor") or h).strip(),
-                         attributes=attrs, retention=srcs[0]["retention"] if srcs else "fully_preserved")
+        is_worn_style = h in wearable_styles
+        raw_desc = (s.get("descriptor") or "").strip()
+        desc = (raw_desc or "the outfit and styling") if is_worn_style else (raw_desc or h)
+        ret = "fully_preserved" if is_worn_style else (srcs[0]["retention"] if srcs else "fully_preserved")
+        sp = SubjectPlan(label=labels[h], kind="object" if is_worn_style else SUBJECT_KIND.get(s["kind"], "object"),
+                         sources=[r["label"] for r in srcs], descriptor=desc,
+                         attributes=attrs, retention=ret)
         sp.appears_in = [p.n for p in plans if sp.label in p.subjects] or [p.n for p in plans]
         sp.retention_note = retention_note(sp)
         subject_plans.append(sp)
@@ -324,19 +363,31 @@ def compile_brief(*, shots: list[dict[str, Any]], render_frames: int, lead_frame
             subject_plans.append(fig)
             swap_pairs.append((incoming, fig))
 
+    worn_style_labels = [labels[sh] for sh in wearable_styles if sh in labels]
     summary = namer.sub(plan.get("summary") or "")
     if swap and swap_pairs:
-        incoming_only = " and ".join(inc for inc, _ in swap_pairs)
-        replaced_only = " and ".join(fig.label for _, fig in swap_pairs)
+        worn_clause = f" wearing {' and '.join(worn_style_labels)} and" if worn_style_labels else ""
+        swap_clauses = ", ".join(
+            f"{inc}{worn_clause if idx == 0 else ''} substituting in place of {fig.label} from head to toe"
+            for idx, (inc, fig) in enumerate(swap_pairs)
+        )
+        absent_labels = " and ".join(fig.label for _, fig in swap_pairs)
+        absent_verb = "does" if len(swap_pairs) == 1 else "do"
         # Never claim the replaced source figure (<Subject 2>) appears in the target video.
         for _, fig in swap_pairs:
             summary = re.sub(rf",?\s*{re.escape(fig.label)}\b", "", summary).strip()
-        if not summary:
-            summary = (
-                f"The target video is an edited version of {swap['label']} showing {incoming_only} substituting "
-                f"in place of {replaced_only}, following {replaced_only} strictly as a motion, pose and timing "
-                f"reference while {replaced_only} does not appear."
-            )
+        summary = re.sub(
+            rf"^The target video is an edited version of {re.escape(swap['label'])}\s*[.,]?\s*",
+            "",
+            summary,
+        ).strip()
+        lead = (
+            f"The target video is an edited version of {swap['label']}. "
+            f"The edit shows {swap_clauses}, preserving exact hair, facial identity, chest, torso, hips, "
+            f"and full lower-body features while {absent_labels} {absent_verb} not appear and any other "
+            "subject and the setting stay unchanged."
+        )
+        summary = f"{lead} {summary}".strip() if summary else lead
     if continuation == "tail":
         summary = f"{summary} The target video opens on the exact moment the previous shot ends and continues it seamlessly.".strip()
     elif continuation == "head":
@@ -377,7 +428,7 @@ def compile_brief(*, shots: list[dict[str, Any]], render_frames: int, lead_frame
     rendered = render_ir(plan_obj)
     text = rendered.prompt
     if swap and swap_pairs:
-        text = _refine_swap_prompt(text, swap["label"], swap_pairs, subject_plans)
+        text = _refine_swap_prompt(text, swap["label"], swap_pairs, subject_plans, worn_style_labels=worn_style_labels)
     text = _clean_unicode_hazards(text)
 
     warnings = []
@@ -404,9 +455,11 @@ def _refine_swap_prompt(
     video_label: str,
     swap_pairs: list[tuple[str, SubjectPlan]],
     subject_plans: list[SubjectPlan],
+    worn_style_labels: list[str] | None = None,
 ) -> str:
     """Ensure swap briefs define and preserve incoming identity strongly while marking replaced donors absent:
-    - incoming <Subject M> explicitly preserves facial identity, hair, skin tone, and identifying features from its pictures;
+    - incoming <Subject M> explicitly preserves head-to-toe identity from its pictures;
+    - wearable style <Subject W> explicitly preserves the outfit/styling on <Subject M>;
     - replaced <Subject K> is tagged `(absent motion donor from <Video 1>)` (never `appears in [Shot 1]`) and serves
       strictly as a motion/pose/timing donor;
     - source <Video 1> is `partially_preserved`, explicitly keeping the clothes and appearance of any other subject
@@ -414,6 +467,21 @@ def _refine_swap_prompt(
     """
     out = text
     by_label = {sp.label: sp for sp in subject_plans}
+    lead_incoming = swap_pairs[0][0] if swap_pairs else "<Subject 1>"
+
+    for w_lbl in worn_style_labels or []:
+        w_sp = by_label.get(w_lbl)
+        if w_sp and w_sp.sources:
+            w_pics = ", ".join(w_sp.sources)
+            w_detail = f" ({', '.join(w_sp.attributes)})" if w_sp.attributes else ""
+            def_pat = re.compile(rf"^{re.escape(w_lbl)} is ([^\n.]+)\.", re.M)
+            out = def_pat.sub(rf"{w_lbl} is \1, worn by {lead_incoming}.", out, count=1)
+            w_ret_pat = re.compile(rf"^{re.escape(w_lbl)}\s*(\([^)]*\)):\s*\w+\s*-\s*.*$", re.M)
+            out = w_ret_pat.sub(
+                f"{w_lbl} \\1: fully_preserved - the exact wardrobe, garment cut, colors, materials, and styling"
+                f"{w_detail} from {w_pics} are strictly preserved as worn by {lead_incoming} in every frame.",
+                out,
+            )
 
     for incoming, fig in swap_pairs:
         inc_sp = by_label.get(incoming)
@@ -422,8 +490,10 @@ def _refine_swap_prompt(
             feat_detail = f" ({', '.join(inc_sp.attributes)})" if inc_sp.attributes else ""
             inc_ret_pat = re.compile(rf"^{re.escape(incoming)}\s*(\([^)]*\)):\s*fully_preserved\s*-\s*.*$", re.M)
             out = inc_ret_pat.sub(
-                f"{incoming} \\1: fully_preserved - the exact facial identity, facial structure, eyes, nose, lips, "
-                f"skin tone, hair, and physical build{feat_detail} from {pics} are strictly preserved in every frame.",
+                f"{incoming} \\1: fully_preserved - the complete head-to-toe physical identity, including top hair, "
+                f"exact facial identity, facial structure, eyes, nose, lips, skin tone, neck, shoulders, chest, "
+                f"torso, waist, hips, legs, and all lower-body features to the bottom{feat_detail} from {pics}, "
+                "is strictly preserved in every frame.",
                 out,
             )
 
@@ -435,7 +505,7 @@ def _refine_swap_prompt(
         new_def = (
             f"{fig.label} is {fig.descriptor} in {video_label}, the figure {incoming} replaces. "
             f"{fig.label} is an absent motion donor that serves strictly as the motion, pose, position and timing "
-            f"reference for {incoming}'s substitution and does NOT appear in the target video."
+            f"reference for {incoming}'s head-to-toe substitution and does NOT appear in the target video."
         )
         out = out.replace(old_def, new_def)
 
@@ -443,8 +513,9 @@ def _refine_swap_prompt(
         out = ret_pat.sub(
             f"{fig.label} (absent motion donor from {video_label}): attribute_transfer - {fig.label} does not appear "
             f"in the target video and serves strictly as the motion, pose, blocking and timing donor for {incoming}'s "
-            f"substitution; {incoming} takes over the position in frame, actions and timing of {fig.descriptor}, "
-            "whose own facial and physical appearance is not retained.",
+            f"head-to-toe substitution; {incoming} takes over the position in frame, actions and timing of "
+            f"{fig.descriptor}, whose own hair, facial features, chest, torso, and full-body appearance from head to "
+            "toe are discarded and not retained.",
             out,
         )
 

@@ -88,11 +88,13 @@ class BriefTest(unittest.TestCase):
     def test_swap_edits_the_clip(self):
         text = self.compile(refs_for("swap"))["text"]
         self.assertIn("[reference generation + video editing] The target video is an edited version of <Video 1>.", text)
+        self.assertIn("substituting in place of <Subject 3> from head to toe", text)
         self.assertIn("<Subject 1> takes the place of <Subject 3> in <Video 1>", text)
         self.assertIn("<Subject 3> is the person on the left in <Video 1>, the figure <Subject 1> replaces.", text)
         self.assertIn("absent motion donor", text)
         self.assertNotIn("<Subject 3> (appears in", text)
         self.assertIn("exact facial identity", text)
+        self.assertIn("chest, torso, waist, hips, legs, and all lower-body features to the bottom", text)
         self.assertIn("clothes of the other subject that appears", text)
         self.assertIn("<Video 1> (source video editing): partially_preserved", text)
         self.assertNotIn("<Video 1> (source video editing): fully_preserved", text)
@@ -131,6 +133,27 @@ class BriefTest(unittest.TestCase):
         text = self.compile(refs_for("camera"))["text"]
         self.assertIn("providing the camera movement and cutting rhythm", text)
         self.assertNotIn("movements of the figures", text)
+
+    def test_wearable_style_subject_preserved_on_performer(self):
+        subjects = [*SUBJECTS, {"handle": "style01", "kind": "style", "descriptor": "",
+                                "details": "crimson silk evening dress, thin straps", "assets": ["i3"]}]
+        refs = [
+            {"upload_id": "i1", "kind": "image", "subject": "lena", "role": "character", "retention": "fully_preserved"},
+            {"upload_id": "i3", "kind": "image", "subject": "style01", "role": "style", "retention": "partially_preserved"},
+            {"upload_id": "v1", "kind": "video", "subject": "dance", "role": "motion",
+             "retention": "partially_preserved", "performers": ["lena"], "figures": ["the person"], "motionMode": "swap"},
+        ]
+        shots_worn = [{**SHOTS[0], "subjects": ["lena", "style01", "dance"],
+                       "action": "@lena wears @style01 and spins."}]
+        out = brief.compile_brief(shots=shots_worn, render_frames=192, lead_frames=0, width=832, height=480,
+                                  refs=refs, subjects=subjects, look={}, audio={"music": "none"},
+                                  plan={"summary": "@lena wears @style01 while dancing."})
+        text = out["text"]
+        self.assertIn("<Subject 2> is the outfit and styling in <Picture 2>, with crimson silk evening dress, thin straps, worn by <Subject 1>.", text)
+        self.assertIn("<Subject 2> (appears in [Shot 1]): fully_preserved", text)
+        self.assertIn("wearing <Subject 2> and substituting in place of <Subject 3> from head to toe", text)
+        self.assertNotIn("style01", text)
+        self.assertFalse([f for f in out["findings"] if f.startswith("ERROR")], out["findings"])
 
 
 class PlannerTest(unittest.TestCase):

@@ -367,6 +367,19 @@ export function useStudio() {
     [run, applySubject],
   )
 
+  const describeSubject = useCallback(
+    async (sid: string) => {
+      const s = await run(`describe:${sid}`, 'Could not generate description from attached images', () => studioApi.describeSubject(sid))
+      if (s) {
+        applySubject(s)
+        scheduleRefetch()
+        notify(`Description generated for @${s.handle}`, 'success')
+      }
+      return s
+    },
+    [run, applySubject, scheduleRefetch, notify],
+  )
+
   const addSubjectAssets = useCallback(
     async (sid: string, ids: string[]) => {
       const subject = bundleRef.current?.subjects.find((s) => s.id === sid)
@@ -575,6 +588,7 @@ export function useStudio() {
     deleteProject,
     createSubject,
     updateSubject,
+    describeSubject,
     addSubjectAssets,
     removeSubjectAsset,
     deleteSubject,

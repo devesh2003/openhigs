@@ -138,6 +138,7 @@ export const studioApi = {
 
   createSubject: (pid: string, body: SubjectInput) => request<Subject>('POST', `/projects/${id(pid)}/subjects`, body),
   patchSubject: (sid: string, body: SubjectPatch) => request<Subject>('PATCH', `/subjects/${id(sid)}`, body),
+  describeSubject: (sid: string) => request<Subject>('POST', `/subjects/${id(sid)}/describe`),
   deleteSubject: (sid: string) => request<{ ok: boolean }>('DELETE', `/subjects/${id(sid)}`),
 
   createScene: (pid: string, body: { title?: string; prompt?: string; durationS?: number }) =>

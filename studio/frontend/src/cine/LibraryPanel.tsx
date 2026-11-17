@@ -61,6 +61,8 @@ function AssetChip({ asset, onRemove }: { asset: Asset; onRemove: () => void }) 
 function SubjectCard({ subject, studio, onPickAssets }: { subject: Subject; studio: StudioApi; onPickAssets: PickAssets }) {
   const [open, setOpen] = useState(false)
   const busy = studio.isBusy(`subject:${subject.id}`)
+  const describing = studio.isBusy(`describe:${subject.id}`)
+  const hasImages = subject.assetInfo.some((a) => a.kind === 'image')
   const update = (patch: Parameters<StudioApi['updateSubject']>[1]) => void studio.updateSubject(subject.id, patch)
   const firstThumb = subject.assetInfo.find((a) => a.thumb_url || a.kind === 'image')
 
@@ -99,14 +101,47 @@ function SubjectCard({ subject, studio, onPickAssets }: { subject: Subject; stud
               onChange={(v) => update({ kind: v as SubjectKind })}
             />
           </div>
-          <TextField ariaLabel="Descriptor" placeholder="Descriptor, e.g. a young woman" value={subject.descriptor} onCommit={(v) => update({ descriptor: v })} />
+          <div className="space-y-1.5">
+            <div className="flex items-center gap-1.5">
+              <span className="text-[10.5px] text-white/35 max-lg:text-[12px]">Description</span>
+              {hasImages && (
+                <Btn
+                  size="sm"
+                  variant="subtle"
+                  busy={describing}
+                  icon={<Sparkles className="size-3 text-accent" />}
+                  onClick={() => void studio.describeSubject(subject.id)}
+                  title={
+                    subject.kind === 'character'
+                      ? 'Auto-generate descriptor and head-to-toe features (hair, face, chest, torso, hips, legs) from attached images'
+                      : 'Auto-generate descriptor and visual details from attached images'
+                  }
+                  className="ml-auto h-6 px-2 text-[10.5px] max-lg:h-8 max-lg:px-2.5 max-lg:text-[12px]"
+                >
+                  {describing ? 'Generating…' : 'Auto-generate'}
+                </Btn>
+              )}
+            </div>
+            <TextField
+              ariaLabel="Descriptor"
+              disabled={describing}
+              placeholder="Descriptor, e.g. a young woman"
+              value={subject.descriptor}
+              onCommit={(v) => update({ descriptor: v })}
+            />
+          </div>
           <div>
             <div className="mb-1 text-[10.5px] text-white/35 max-lg:text-[12px]">Identity details · repeated verbatim in every brief</div>
             <TextField
               multiline
-              rows={3}
+              rows={4}
+              disabled={describing}
               ariaLabel="Identity details"
-              placeholder="Hair, face, wardrobe, materials, logo placement…"
+              placeholder={
+                subject.kind === 'character'
+                  ? 'Top-to-bottom features: hair, face, neck, shoulders, chest, torso, waist, hips, legs…'
+                  : 'Shape, materials, colors, surface textures, logo placement…'
+              }
               value={subject.details}
               onCommit={(v) => update({ details: v })}
             />
