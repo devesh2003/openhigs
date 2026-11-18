@@ -122,7 +122,9 @@ carry over, so props, framing and light can jump at the cut. Tools, from light t
   for word. Check every planned line landed in a shot's dialogue, then check the render (`transcribe`).
   Lines that do not fit their clip get cut off: shorten them or give them more time.
 - **Likeness of real people** (from the library) is weak when faces are small: frame them medium or closer
-  in the shots that matter, keep their subject's pictures to clear, well-lit faces, and compare with
+  in the shots that matter, and give each person's subject a tight face crop of their photo as an extra
+  picture (`still_from_asset(asset_id=<photo>, object="the face", subject_id=...)`) next to the full photo,
+  so H3 gets the face at a usable size. Describe hair, face and build precisely in the details. Compare with
   `reference_vs_render` before accepting. In motion swaps, describe each performer by @handle in every shot.
 - **Format lives in config.** "Portrait 9:16" in a prompt changes nothing; set `output.aspect`.
 - **Re-planning is destructive.** It replaces the whole shot list. Prefer `edit_shots` + `compile_scene` for
@@ -144,7 +146,8 @@ carry over, so props, framing and light can jump at the cut. Tools, from light t
 4. **Diagnose** to a cause in the brief, shots, references, joins or settings, not just a symptom.
 5. **Make the smallest fix** (edit ops, not rewrites), then compile or re-plan only as the table says.
 6. **Render drafts** of the clips you changed: draft tier, fast, 1 take by default. Anything heavier is the
-   user's call.
+   user's call. Batch them: one `render_scene(clip_ids=[...])` call renders several clips and counts as one
+   render against the budget (joined clips still wait for the clip they continue).
 7. **`wait_for_jobs`**, then **look at every new take and every cut it touches**. A new take becomes the
    clip's selected take only when the clip had none; compare candidates (`boundary_pair` with take_a/take_b,
    or `evaluate_scene` with `takes`) and select the best with `update_clip(selectedTake=...)`.

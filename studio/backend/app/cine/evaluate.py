@@ -240,12 +240,15 @@ class Evaluator:
                 "What this clip should show:\n" + "\n".join(lines) +
                 ("\n\nSubjects (@handles in the shots):\n" + "\n".join(cast) if cast else "") +
                 (f"\n\nOn-screen text expected (exact): {json.dumps(texts)}" if texts else
-                 "\n\nNo on-screen text is expected; any visible lettering is an issue.") +
+                 "\n\nNo on-screen text (titles, captions, overlays) is expected; overlay lettering is an issue.") +
+                "\nPrinted text that belongs to objects in the scene (product packaging, labels, signs, logos on "
+                "products) is not on-screen text: leave it out of text_seen and text_correct, but report it as an "
+                "issue if it is misspelt or garbled." +
                 "\n\nScore: adherence (shots shown as described), consistency (subjects and props keep shape, colour, "
                 "count, wardrobe and setting across frames), artifacts (5 = clean; deduct for warped hands or faces, "
                 "melting objects, extra limbs, smears), aesthetic (light, composition, polish). text_seen: every piece "
-                "of lettering visible, verbatim. text_correct: yes only if every expected string is legible and spelled "
-                "exactly. shots: one entry per planned shot. issues: concrete problems with times.")
+                "of overlay lettering visible (titles, captions), verbatim. text_correct: yes only if every expected string is "
+                "legible and spelled exactly; none_expected when none is expected and no overlay text appears. shots: one entry per planned shot. issues: concrete problems with times.")
         try:
             return await _qwen_json_retry([_image(sheet), {"type": "text", "text": user + " Keep each issue under 25 words; "
                                            "at most 6 issues."}], TAKE_SYSTEM, TAKE_SCHEMA, 2000)
