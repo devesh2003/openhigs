@@ -30,7 +30,7 @@ REDACTED = {
 
 
 def cloud_plan(with_token=True):
-    return {"summary": "@maya greets the morning.", "soundscape": "Birds outside.", "music": "Soft piano.",
+    return {"summary": "@maya greets the morning.", "soundscape": "Birds outside.", "music": "Soft piano.", "typography": "",
             "look": {f: "none" if f == "director" else models.DEFAULT_LOOK[f] for f in []},
             "shots": [
                 {"startS": 0, "framing": "wide", "movement": "static", "subjects": ["maya"],

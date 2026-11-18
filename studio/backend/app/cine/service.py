@@ -480,8 +480,6 @@ class CineService:
         if body.get("title") is not None:
             scene["title"] = str(body["title"]).strip()[:80] or scene["title"]
         if body.get("prompt") is not None:
-            if len(body["prompt"]) > config.LIMITS["prompt_chars"]:
-                raise StudioError(f"The scene prompt is too long (max {config.LIMITS['prompt_chars']} characters).")
             scene["prompt"] = body["prompt"]
         if body.get("durationS") is not None:
             d = float(body["durationS"])
@@ -670,7 +668,8 @@ class CineService:
             scene["shots"] = result["shots"]
             scene["plan"] = {"hash": h, "method": result["method"], "at": result["at"],
                              "summary": result["summary"], "soundscape": result["soundscape"],
-                             "music": result["music"], "tempo": result["tempo"],
+                             "music": result["music"], "typography": result.get("typography", ""),
+                             "tempo": result["tempo"],
                              "continuity": "continuous" if continuous else "cuts",
                              **({"confidential": result["confidential"]} if result.get("confidential") else {}),
                              "resolvedLook": result["resolvedLook"], "warnings": warnings + result["warnings"]}
@@ -871,7 +870,7 @@ class CineService:
             shots=local, render_frames=render, lead_frames=lead if kind != "prequel" else 0, width=width,
             height=height, refs=refs, subjects=ctx["subjects"], look=ctx["look"], audio=ctx["audio"],
             plan=scene.get("plan"), continuation="tail" if (lead and kind != "prequel") else ("head" if kind == "prequel" else ""),
-            continuous=is_continuous(ccfg))
+            continuous=is_continuous(ccfg), partial=kind != "scene" or len(local) < len(scene.get("shots") or []))
         steps, turbo, quality = sampling_plan(ccfg, bool(refs), bool(lead))
         if quality == "fast" and not turbo and not ccfg["sampling"].get("steps"):
             warnings.append(f"Fast quality: {steps} steps without the turbo LoRA, which barely applies references "

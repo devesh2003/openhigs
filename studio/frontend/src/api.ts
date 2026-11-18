@@ -40,7 +40,6 @@ export interface Config {
     videos: number
     audios: number
     total: number
-    prompt_chars: number
     takes: number
   }
   upscale_resolutions: UpscaleResolution[]
@@ -239,7 +238,7 @@ export const DEFAULT_CONFIG: Config = {
     { id: 'high', label: 'High', steps: 28 },
   ],
   creativity: ['restrained', 'balanced', 'bold', 'extreme'],
-  limits: { images: 9, videos: 3, audios: 3, total: 12, prompt_chars: 7000, takes: 4 },
+  limits: { images: 9, videos: 3, audios: 3, total: 12, takes: 4 },
   upscale_resolutions: ['1080p', '2k'],
   llm_ready: false,
   comfy_ready: false,

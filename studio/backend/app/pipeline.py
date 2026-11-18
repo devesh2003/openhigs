@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Any, Awaitable, Callable
 
 import httpx
 
-from . import analysis, config, media, roles, settings
+from . import analysis, config, confidential_brief, media, roles, settings
 from .comfy import ComfyError, ComfyInterrupted, extract_text, find_video_outputs
 from .jobs import Job, JobError
 
@@ -232,6 +232,12 @@ async def run_draft(mgr: "JobManager", job: Job) -> None:
         flags = "".join(f"&{q}=1" for q in ("mct", "notemp", "nostop") if remote.get(q))
         spec["llm"] = {"url": f"{remote['base_url']}#think={remote['think']}&nothink={remote['nothink']}{flags}",
                        "model": remote["id"], "key": remote["key"]}
+    elif confidential_brief.target():
+        # Confidential: OpenH3-IR writes with the local model, and h3studio_nodes hands only its
+        # compose call to the studio, which sends it redacted to the hosted model.
+        studio = f"http://127.0.0.1:{config.STUDIO_PORT}/api/internal/confidential-brief"
+        spec["llm"] = {"url": f"{config.LLM_BASE_URL}#confidential={studio}",
+                       "model": config.LLM_MODEL or "", "key": config.LLM_API_KEY or ""}
     if spec["enhance"] and not await _llm_reachable():
         log.warning("job %s: LLM endpoint unreachable, rendering with the raw prompt", job.id)
         spec["enhance"] = False

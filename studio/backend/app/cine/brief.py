@@ -31,7 +31,10 @@ WEARABLE_STYLE_RE = re.compile(
     re.I,
 )
 DETERMINERS = ("A ", "An ", "The ")
-SPEAKS_RE = re.compile(r'@speaks[(]".*?"[)]', re.S)
+# An action that already opens on a phrase of its own ("At a low angle, ...") cannot follow "In <framing>,".
+LEADING_PHRASE_RE = re.compile(r"(?:At|In|On|From|Across|Through|Under|Over|Inside|Within|Beneath|Behind|Against|"
+                               r"Along|Amid|As|During|After|Before|While|With|Without|Between|Beside|Near|Into)\b")
+SPEAKS_RE = re.compile(r'@(?:speaks|narrates)[(]".*?"[)]', re.S)
 HANDLE_RE = re.compile(r"@([A-Za-z0-9][A-Za-z0-9_-]{0,31})")
 SENTENCE_START_RE = re.compile(r"((?:^|[.!?]\s+))(a|an|the)(?=\s)")
 CAMERA_AS_RE = re.compile(r"\bThe camera\b[^.!?]*?\s+as\s+([^.!?]*[.!?])")
@@ -134,9 +137,30 @@ def _move_phrase(prev: str | None, framing_id: str | None, framing: str) -> str:
     return f"the camera drifts, holding {framing}"
 
 
+def _clip_summary(shots: list[dict[str, Any]]) -> str:
+    """What this clip shows: the opening sentence of each of its shots, without on-screen text."""
+    firsts = [re.split(r"(?<=[.!?])\s+", (s.get("action") or "").strip())[0] for s in shots]
+    return " ".join(_sentence(f) for f in firsts if f and not ON_SCREEN_TEXT_RE.search(f))
+
+
+ON_SCREEN_TEXT_RE = re.compile(r'[\u201c"][^\u201d"]{1,120}[\u201d"]')
+
+
+def _typography(action: str, typography: str) -> str:
+    """The scene's one text look, restated in every shot that writes words on screen (each clip renders alone)."""
+    if not typography or not ON_SCREEN_TEXT_RE.search(action or ""):
+        return ""
+    look = re.split(r"(?<=[.!?])\s+", typography.strip())[0].rstrip(".")
+    if ON_SCREEN_TEXT_RE.search(look):
+        return ""
+    if len(look) > 1 and not look[1].isupper():
+        look = look[0].lower() + look[1:]
+    return _sentence(f"All on-screen text is set in {look}")
+
+
 def shot_body(shot: dict[str, Any], namer: _Namer, look: dict[str, Any],
               speakers: dict[str, SpeakerPlan], language: str, first: bool, opening: str | None = None,
-              fresh: bool = True) -> str:
+              fresh: bool = True, typography: str = "") -> str:
     """Shot 1 opens on its framing; later shots open with H3's cut phrase ("the camera cuts to").
     `opening` replaces that first sentence (continuous takes join beats with camera moves), and
     fresh=False keeps subjects introduced by an earlier beat of the same shot short."""
@@ -152,8 +176,11 @@ def shot_body(shot: dict[str, Any], namer: _Namer, look: dict[str, Any],
         parts = [f"The camera cuts to {framing}.", _sentence(action)]
     elif shot.get("continues"):
         parts = [f"The shot continues as {framing}.", _sentence(action)]
+    elif action and LEADING_PHRASE_RE.match(action):
+        parts = [_sentence(f"The shot opens in {framing}"), _sentence(action)]
     else:
         parts = [_sentence(f"In {framing}, {_lower_lead(action)}") if action else _sentence(framing)]
+    parts.append(_typography(action, typography))
     parts.append(_camera_sentence(shot.get("movement")))
     parts.append(_lens_sentence(shot, look))
     for p in shot.get("performance") or []:
@@ -173,13 +200,15 @@ def shot_body(shot: dict[str, Any], namer: _Namer, look: dict[str, Any],
 def compile_brief(*, shots: list[dict[str, Any]], render_frames: int, lead_frames: int, width: int, height: int,
                   refs: list[dict[str, Any]], subjects: list[dict[str, Any]], look: dict[str, Any],
                   audio: dict[str, Any], plan: dict[str, Any] | None, continuation: str = "",
-                  continuous: bool = False) -> dict[str, Any]:
+                  continuous: bool = False, partial: bool = False) -> dict[str, Any]:
     """`refs` come from the router in label order (images, videos, then audio); each has upload_id,
     kind, subject (handle or None), role and retention. `continuation` is 'tail' when the clip opens
     on the previous take's frames and 'head' when it ends on the next one's. `continuous` renders
     the clip as a single [Shot 1] whose beats are joined by timed camera moves: every further
-    [Shot N] is a cut to H3."""
+    [Shot N] is a cut to H3. `partial` marks a clip that renders only part of the scene: its summary
+    and soundscape come from its own shots, because H3 draws whatever the scene-wide ones mention."""
     plan = plan or {}
+    typography = str(plan.get("typography") or "").strip()
     by_handle = {s["handle"]: s for s in subjects}
     images = [r for r in refs if r["kind"] == "image"]
     videos = [r for r in refs if r["kind"] == "video"]
@@ -257,6 +286,10 @@ def compile_brief(*, shots: list[dict[str, Any]], render_frames: int, lead_frame
     for shot in shots:
         for d in shot.get("dialogue") or []:
             h = (d.get("speaker") or "").lower()
+            if not h and d.get("voiceover") and "" not in speakers:
+                # Narration has no subject; its own speaker id keeps it from borrowing a character's voice.
+                speakers[""] = SpeakerPlan(sid=f"(S{len(speakers) + 1})", subject=None, onscreen=False,
+                                           descriptor="The narrator")
             if h and h not in speakers:
                 voice = next((r["label"] for r in audios if r["role"] == "voice" and r.get("subject") == h), None)
                 subj = by_handle.get(h)
@@ -284,7 +317,7 @@ def compile_brief(*, shots: list[dict[str, Any]], render_frames: int, lead_frame
             text = _sentence(f"At {ms_to_timestamp(min(total_ms - 1, at))}, {_lower_lead(action)}") if i else _sentence(action)
             cam0 = _camera_sentence(shot.get("movement") or "static") if not i else ""
             parts = [f"The camera repeats the original camera movement, framing and cuts of {swap['label']}." if not i else "",
-                     cam0, text]
+                     cam0, text, _typography(action, typography)]
             if shot.get("sound"):
                 parts.append(_sentence(namer.sub(shot["sound"])))
             for p in shot.get("performance") or []:
@@ -325,7 +358,8 @@ def compile_brief(*, shots: list[dict[str, Any]], render_frames: int, lead_frame
                 at = ms_to_timestamp(min(total_ms - 1, round(float(shot["startS"]) * 1000) + lead_ms))
                 opening = f"At {at}, in the same unbroken shot, " + _move_phrase(shots[i - 1].get("framing"),
                                                                                   shot.get("framing"), framing)
-            beats.append(shot_body(shot, namer, look, speakers, language, first=True, opening=opening, fresh=False))
+            beats.append(shot_body(shot, namer, look, speakers, language, first=True, opening=opening, fresh=False,
+                                   typography=typography))
             seen += [labels[h] for h in shot.get("subjects") or [] if h in labels and labels[h] not in seen]
         plans.append(ShotPlan(n=1, start_ms=0, end_ms=total_ms, subjects=seen, body=" ".join(beats),
                               word_target=120 * len(shots)))
@@ -333,7 +367,8 @@ def compile_brief(*, shots: list[dict[str, Any]], render_frames: int, lead_frame
         start = 0 if i == 0 else min(total_ms - 1, round(float(shot["startS"]) * 1000) + lead_ms)
         plans.append(ShotPlan(n=i + 1, start_ms=start, end_ms=total_ms,
                               subjects=[labels[h] for h in shot.get("subjects") or [] if h in labels],
-                              body=shot_body(shot, namer, look, speakers, language, first=i == 0)))
+                              body=shot_body(shot, namer, look, speakers, language, first=i == 0,
+                                             typography=typography)))
     for a, b in zip(plans, plans[1:]):
         a.end_ms = b.start_ms
 
@@ -367,7 +402,7 @@ def compile_brief(*, shots: list[dict[str, Any]], render_frames: int, lead_frame
             swap_pairs.append((incoming, fig))
 
     worn_style_labels = [labels[sh] for sh in wearable_styles if sh in labels]
-    summary = namer.sub(plan.get("summary") or "")
+    summary = namer.sub(_clip_summary(shots) if partial else plan.get("summary") or "")
     if swap and swap_pairs:
         worn_clause = (
             f" styled with {' and '.join(worn_style_labels)} (adjusted, enhanced, changed, or removed as the scene requires) and"
@@ -411,7 +446,9 @@ def compile_brief(*, shots: list[dict[str, Any]], render_frames: int, lead_frame
     if continuous:
         summary = f"{summary} The whole video is one continuous, unbroken camera take.".strip()
     soundscape = audio.get("soundscape") or "auto"
-    if soundscape == "auto":
+    if soundscape == "auto" and partial:
+        soundscape = " ".join(dict.fromkeys(_sentence(s["sound"]) for s in shots if (s.get("sound") or "").strip()))
+    elif soundscape == "auto":
         soundscape = plan.get("soundscape") or ""
     ambient = [s for s in re.split(r"(?<=[.!?])\s+", namer.sub(soundscape)) if s.strip()]
     if audio.get("music") == "none":

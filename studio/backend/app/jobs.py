@@ -114,8 +114,6 @@ def _clean_name(raw: str | None, fallback: str) -> str:
 def prepare_generate(req: dict[str, Any], db: Database) -> dict[str, Any]:
     """Validate a generate request; returns resolved settings shared by all takes."""
     prompt = req.get("prompt") or ""
-    if len(prompt) > config.LIMITS["prompt_chars"]:
-        raise ValidationError(f"Prompt is too long ({len(prompt)} chars, max {config.LIMITS['prompt_chars']}).")
     if not prompt.strip() and not req.get("start_frame"):
         raise ValidationError("Prompt is empty.")
     lo, hi = config.DURATION_RANGE

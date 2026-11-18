@@ -178,28 +178,36 @@ def clean_handle(raw: str) -> str:
     return h
 
 
+LINE_MARKERS = ("speaks", "narrates")
+
+
 def mentions(text: str) -> list[str]:
-    """@handles in order of first appearance, lowercased; @speaks is a dialogue marker, not a handle."""
+    """@handles in order of first appearance, lowercased; @speaks and @narrates are line markers,
+    not handles."""
     seen: list[str] = []
     for m in MENTION_RE.finditer(text or ""):
         h = m.group(1).lower()
-        if h != "speaks" and h not in seen:
+        if h not in LINE_MARKERS and h not in seen:
             seen.append(h)
     return seen
 
 
-SPEAKS_RE = re.compile(r'@speaks\("(.*?)"\)', re.S)
+LOCKED_RE = re.compile(r'@(speaks|narrates)\("(.*?)"\)', re.S)
 SPEAKER_BEFORE_RE = re.compile(r"@([A-Za-z0-9][A-Za-z0-9_-]{0,31})[^@]{0,40}$")
 
 
-def locked_lines(prompt: str) -> list[dict[str, str | None]]:
-    """@speaks("...") lines from a scene prompt, verbatim, with the @handle written just before
-    each one (if any) as its speaker."""
-    out = []
-    for m in SPEAKS_RE.finditer(prompt or ""):
+def locked_lines(prompt: str) -> list[dict[str, Any]]:
+    """@speaks("...") and @narrates("...") lines from a scene prompt, verbatim, in order. A spoken
+    line takes the @handle written just before it (if any) as its speaker; a narrated line is an
+    off-screen voice-over with no speaker."""
+    out: list[dict[str, Any]] = []
+    for m in LOCKED_RE.finditer(prompt or ""):
+        if m.group(1) == "narrates":
+            out.append({"line": m.group(2), "speaker": None, "voiceover": True})
+            continue
         before = SPEAKER_BEFORE_RE.search(prompt[: m.start()])
-        speaker = before.group(1).lower() if before and before.group(1).lower() != "speaks" else None
-        out.append({"line": m.group(1), "speaker": speaker})
+        speaker = before.group(1).lower() if before and before.group(1).lower() not in LINE_MARKERS else None
+        out.append({"line": m.group(2), "speaker": speaker})
     return out
 
 

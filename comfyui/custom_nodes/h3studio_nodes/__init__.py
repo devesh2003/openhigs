@@ -2,7 +2,12 @@
 
 H3StudioSaveText surfaces a string (the compiled brief, or the raw prompt actually encoded) in the
 /history outputs of a prompt, so the backend can read it without parsing logs.
+
+Loading the pack also routes confidential Generate briefs through the studio (see confidential.py).
 """
+from .confidential import install as _install_confidential
+
+_install_confidential()
 
 
 class H3StudioSaveText:

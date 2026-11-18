@@ -36,12 +36,12 @@ BARE_STAND_IN = "a private moment"
 REDACT_SYSTEM = """You prepare a film scene for a planning assistant that must not see explicit material. Explicit material means sexual content, nudity, undressing toward nudity, sexual body description, and sexual acts or touching. The redacted text must not state, hint at or let a reader infer any of it.
 
 Rewrite the inputs so that NO explicit material remains, changing as little as possible:
-- Copy every non-explicit word and structural cue exactly: all timestamps (such as `00:08.4` or `00:08.4-00:13.2`), all `'cut to'` / shot-change markers, shot framings (`wide shot`, `medium shot`, `close-up`), camera movements (`Static Shot`, `Push In`, etc.), story, setting, light, props, emotions, @handles (including recurring @style handles passed across scenes) and @speaks("...") markup.
+- Copy every non-explicit word and structural cue exactly: all timestamps (such as `00:08.4` or `00:08.4-00:13.2`), all `'cut to'` / shot-change markers, shot framings (`wide shot`, `medium shot`, `close-up`), camera movements (`Static Shot`, `Push In`, etc.), story, setting, light, props, emotions, @handles (including recurring @style handles passed across scenes) and @speaks("...") / @narrates("...") markup.
 - Replace ONLY the explicit clause inside each beat with a placeholder token [[P1]], [[P2]], ... numbered in order of first appearance, keeping timestamps, cut markers, camera framing/moves, and @handles OUTSIDE the token in `prompt` (for example `"00:08.4-00:13.2 Cut to a medium close-up, Static Shot: @maya [[P1]]."`). Never merge multiple timestamped beats or shots into one token, and record each token in `vault` with the exact original text as `original`, a `kind`, and a `standIn`.
 - What is left around a token must read as ordinary, fully non-sexual action with all timing and camera cuts preserved (for example `"00:00.0-00:04.2 Wide shot: @maya stands by the bed. 00:04.2-00:08.5 Cut to medium shot: @maya [[P1]]. She smiles."`).
 - standIn: {stand_in}
 - Explicit physical description in a subject's descriptor or details also becomes a token (for example details "long blonde hair, [[P2]]").
-- A locked line @speaks("...") whose words are explicit becomes @speaks("[[Pn]]") with kind "dialogue"; its standIn says only that a private line is spoken.
+- A locked line @speaks("...") or @narrates("...") whose words are explicit keeps its marker with the words as a token (@speaks("[[Pn]]"), @narrates("[[Pn]]")) with kind "dialogue"; its standIn says only that a private line is spoken.
 - `title` and `context` (the previous scene's summary) are redacted the same way.
 - If nothing is explicit, return the inputs unchanged with an empty vault."""
 
@@ -144,9 +144,12 @@ async def redact(scene: dict[str, Any], subjects: list[dict[str, Any]], context:
     payload = {"title": scene.get("title") or "", "prompt": scene.get("prompt") or "", "context": context or "",
                "subjects": [{"handle": s["handle"], "descriptor": s.get("descriptor") or "",
                              "details": s.get("details") or ""} for s in subjects]}
-    raw = await local_json(REDACT_SYSTEM.format(stand_in=STAND_IN[level]), json.dumps(payload, ensure_ascii=False),
+    user = json.dumps(payload, ensure_ascii=False)
+    # The answer restates the whole payload, so long scene prompts need a matching output budget
+    # (capped to stay inside the local model's 64k context together with the input).
+    raw = await local_json(REDACT_SYSTEM.format(stand_in=STAND_IN[level]), user,
                            _redact_schema([s["handle"] for s in subjects]), name="confidential_redact",
-                           max_tokens=6000, temperature=0.1)
+                           max_tokens=min(32000, max(6000, len(user) // 3 + 2000)), temperature=0.1)
     return _clean_redaction(raw, payload)
 
 

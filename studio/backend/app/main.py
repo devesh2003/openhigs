@@ -19,7 +19,7 @@ from fastapi.staticfiles import StaticFiles
 from PIL import Image
 from pydantic import BaseModel, Field
 
-from . import config, hosted, loras, media, settings
+from . import config, confidential_brief, hosted, loras, media, settings
 from .comfy import ComfyClient
 from .db import Database
 from . import analysis
@@ -201,6 +201,23 @@ async def patch_settings(body: dict[str, Any]):
 async def get_health():
     h = await health.check()
     return {"ok": config.MOCK or (h["comfy"] and h["llm"] and h["gpu"]), **h, "mock": config.MOCK}
+
+
+class ConfidentialCompose(BaseModel):
+    system: str
+    ask: str
+    max_tokens: int = Field(20000, ge=1000, le=64000)
+
+
+@app.post("/api/internal/confidential-brief")
+async def confidential_brief_compose(body: ConfidentialCompose, request: Request):
+    """The compose step of a confidential Generate compile, called by ComfyUI (h3studio_nodes).
+    nginx forwards /api/ from outside with X-Forwarded-For, so only a local caller holding the
+    LLM key gets past this."""
+    if request.headers.get("x-forwarded-for") or \
+            request.headers.get("authorization", "") != f"Bearer {config.LLM_API_KEY}":
+        raise HTTPException(404, "Not Found")
+    return await confidential_brief.compose(body.system, body.ask, body.max_tokens)
 
 
 # ---------------------------------------------------------------- uploads

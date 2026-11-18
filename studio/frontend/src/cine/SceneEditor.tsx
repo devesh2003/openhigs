@@ -304,8 +304,16 @@ export function SceneEditor({
           >
             <Quote className="size-2.5" /> @speaks
           </button>
+          <button
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => insert('@narrates("")', 2)}
+            className="inline-flex items-center gap-1 rounded-md border border-white/[0.07] bg-white/[0.03] px-1.5 py-px text-[11px] text-white/60 transition hover:border-accent/40 hover:text-accent max-lg:h-9 max-lg:rounded-lg max-lg:px-2.5 max-lg:text-[13px]"
+          >
+            <Quote className="size-2.5" /> @narrates
+          </button>
           <span className="ml-auto text-[10.5px] text-white/30 max-lg:ml-0 max-lg:w-full max-lg:text-[12px] max-lg:leading-snug">
-            Use @handle for subjects; put @speaks("exact words") right after a @handle for locked dialogue.
+            Use @handle for subjects; put @speaks("exact words") right after a @handle for locked dialogue, and @narrates("exact words") for locked voice-over.
           </span>
         </div>
       </div>

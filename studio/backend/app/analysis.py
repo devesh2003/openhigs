@@ -202,7 +202,8 @@ IDENTITY_PROMPT = (
     "Describe the main person or object in this reference picture for a video model that must draw the same "
     "identity. One line: a short noun phrase first (for example 'a young woman' or 'a red ceramic mug'), then a "
     "comma and the identifying details: hair, face, skin tone, build, clothing, colours, materials. Only what "
-    "is visible; no pose, background, brands or speculation. Under 45 words.")
+    "is visible; no pose, background, brands or speculation. Describe the person or object alone: never what it "
+    "stands on, rests on or sits beside (no plinths, blocks, plates, food, props or surfaces). Under 45 words.")
 
 CHAR_SUBJECT_SYSTEM = (
     "You are a forensic casting and visual-continuity specialist on a private local GPU describing ONE recurring "

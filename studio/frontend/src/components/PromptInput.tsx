@@ -6,7 +6,6 @@ import { cn } from '../lib/utils'
 interface Props {
   value: string
   onChange: (v: string) => void
-  maxChars: number
   references: RefItem[]
   onSubmit?: () => void
 }
@@ -75,7 +74,7 @@ function renderHighlighted(text: string, names: Set<string>, caretAt: number | n
   return out
 }
 
-export function PromptInput({ value, onChange, maxChars, references, onSubmit }: Props) {
+export function PromptInput({ value, onChange, references, onSubmit }: Props) {
   const taRef = useRef<HTMLTextAreaElement>(null)
   const mirrorRef = useRef<HTMLDivElement>(null)
   const wrapRef = useRef<HTMLDivElement>(null)
@@ -165,7 +164,7 @@ export function PromptInput({ value, onChange, maxChars, references, onSubmit }:
       insert = '@speaks("")'
       caretPos = before.length + insert.length - 2
     }
-    const next = (before + insert + after).slice(0, maxChars)
+    const next = before + insert + after
     pendingCaret.current = Math.min(caretPos, next.length)
     onChange(next)
     setPicker(null)
@@ -202,7 +201,6 @@ export function PromptInput({ value, onChange, maxChars, references, onSubmit }:
   }
 
   const len = value.length
-  const ratio = len / maxChars
 
   return (
     <div>
@@ -221,7 +219,6 @@ export function PromptInput({ value, onChange, maxChars, references, onSubmit }:
           ref={taRef}
           id="prompt"
           value={value}
-          maxLength={maxChars}
           spellCheck={false}
           placeholder="Describe the shot… a lone astronaut walks through a neon-lit night market, slow dolly-in, rain on the visor"
           aria-label="Prompt"
@@ -303,14 +300,8 @@ export function PromptInput({ value, onChange, maxChars, references, onSubmit }:
           Type <kbd className="rounded bg-white/[0.07] px-1 font-sans text-white/60">@</kbd> to tag a reference ·{' '}
           <code className="rounded bg-sky-400/10 px-1 text-sky-200/80">@speaks("…")</code> locks dialogue
         </p>
-        <span
-          className={cn(
-            'shrink-0 tabular-nums transition-colors',
-            ratio >= 1 ? 'text-rose-400' : ratio > 0.9 ? 'text-amber-300' : 'text-white/35',
-          )}
-          aria-live="polite"
-        >
-          {len.toLocaleString()} / {maxChars.toLocaleString()}
+        <span className="shrink-0 tabular-nums text-white/35" aria-live="polite">
+          {len.toLocaleString()}
         </span>
       </div>
     </div>

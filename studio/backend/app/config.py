@@ -134,7 +134,7 @@ def styles() -> list[dict[str, str]]:
     except (OSError, ValueError):
         return []
     return [{"id": s["id"], "label": s["label"], "description": s.get("description", "")} for s in data]
-LIMITS = {"images": 9, "videos": 3, "audios": 3, "total": 12, "prompt_chars": 7000, "takes": 4}
+LIMITS = {"images": 9, "videos": 3, "audios": 3, "total": 12, "takes": 4}
 REF_MEDIA_SECONDS = (2.0, 15.0)  # per video/audio reference
 REF_MEDIA_TOTAL_SECONDS = 15.0  # per type
 UPSCALE_RESOLUTIONS = ["1080p", "2k"]

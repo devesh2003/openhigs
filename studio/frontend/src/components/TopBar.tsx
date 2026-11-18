@@ -96,7 +96,7 @@ function LlmControls({ state }: { state: LlmState }) {
       <div className="flex items-start gap-3 rounded-lg px-1.5 py-1.5">
         <div className="min-w-0 flex-1 text-[11px] leading-snug text-white/40">
           {hosted
-            ? `${model?.label} plans the structure of a redacted scene; explicit details and reference media stay on this server, written back by local Qwen. Generate briefs and reference analysis run locally.`
+            ? `${model?.label} plans redacted studio scenes and writes redacted Generate briefs; explicit details and reference media stay on this server, written back by local Qwen. Reference analysis runs locally.`
             : 'With local Qwen selected nothing leaves this server anyway. Pick a hosted model to plan studio scenes with it while explicit details stay here.'}
         </div>
         <span className="pt-0.5">

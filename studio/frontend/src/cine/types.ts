@@ -266,7 +266,7 @@ export interface Scene {
   project_id: string
   idx: number
   title: string
-  prompt: string // scene context; @handles and @speaks("...") locked lines
+  prompt: string // scene context; @handles, @speaks("...") and @narrates("...") locked lines
   durationS: number
   configOverrides: DeepPartial<GenConfig>
   lookOverrides: Partial<LookSpec>

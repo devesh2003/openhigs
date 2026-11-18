@@ -4,7 +4,8 @@ Two methods share one post-processing pass:
   * llm: one structured-output call to the local vLLM endpoint;
   * heuristic: deterministic, no model (the mock dev instance and an explicit fallback).
 Post-processing snaps cuts to frames, enforces the tempo's minimum hold, keeps only known
-framings/movements/subjects, and places every @speaks line verbatim exactly once.
+framings/movements/subjects, and places every @speaks/@narrates line verbatim exactly once. Narration
+the planner lifts from the prompt's own quotes is kept only when its words appear there verbatim.
 """
 from __future__ import annotations
 
@@ -17,9 +18,9 @@ from typing import Any
 from .. import settings
 from . import look as looklib
 from .llm import chat_json
-from .models import FPS, LOOK_FIELDS, locked_lines, mentions
+from .models import FPS, LOCKED_RE, LOOK_FIELDS, locked_lines, mentions
 
-PLANNER_VERSION = "2"
+PLANNER_VERSION = "4"
 FLOOR_HOLD = 1.2  # OpenH3-IR's minimum shot hold
 MAX_SHOTS_PER_MINUTE = 50
 
@@ -66,12 +67,14 @@ def _schema(handles: list[str], auto_fields: list[str]) -> dict[str, Any]:
     lib = looklib.library()
     look_props = {f: {"type": "string", "enum": [o["id"] for o in lib[f]]} for f in auto_fields}
     subject_enum = {"type": "string", "enum": handles} if handles else {"type": "string"}
+    speaker_enum = {"type": "string", "enum": [*handles, ""]} if handles else {"type": "string"}
     return {
         "type": "object",
         "additionalProperties": False,
-        "required": ["summary", "soundscape", "music", "look", "shots"],
+        "required": ["summary", "soundscape", "music", "typography", "look", "shots"],
         "properties": {
             "summary": {"type": "string"},
+            "typography": {"type": "string"},
             "soundscape": {"type": "string"},
             "music": {"type": "string"},
             "look": {"type": "object", "additionalProperties": False, "required": list(look_props),
@@ -96,9 +99,10 @@ def _schema(handles: list[str], auto_fields: list[str]) -> dict[str, Any]:
                                            "intensity": {"type": "integer", "enum": [1, 2, 3]}}}},
                         "dialogue": {"type": "array", "items": {
                             "type": "object", "additionalProperties": False,
-                            "required": ["speaker", "line", "delivery"],
-                            "properties": {"speaker": subject_enum, "line": {"type": "string"},
-                                           "delivery": {"type": "string"}}}},
+                            "required": ["speaker", "line", "delivery", "voiceover"],
+                            "properties": {"speaker": speaker_enum, "line": {"type": "string"},
+                                           "delivery": {"type": "string"},
+                                           "voiceover": {"type": "boolean"}}}},
                         "sound": {"type": "string"},
                     },
                 },
@@ -115,11 +119,13 @@ Write a shot list for the scene. Rules:
 - Shots are contiguous: shot 1 starts at 0.0 and each later shot starts where the previous one ends. The last shot ends at the scene duration. Respect the tempo's hold lengths.
 - framing and movement come from the allowed lists only. Vary them shot to shot so the edit has rhythm and every shot shows something new (new side, distance, state or reveal). Never describe camera movement inside `action`; the movement field carries it.
 - action: 2-4 present-tense sentences (about 40-80 words) of concrete visible action, setting, light, texture and motion for that shot. Refer to subjects only as @handle (e.g. "@maya pushes the door open"). Phrase everything positively: describe what is there, never "no X" or "without X".
+- Every clip of the scene is rendered on its own, from only its own shots, so each shot's action must stand on its own. Name recurring subjects by @handle, and each time a recurring prop, place, wardrobe or piece of food without a @handle reappears, restate the details that identify it (shape, material, colour, distinguishing marks) instead of pointing back at an earlier shot: never "the same tray", "the established phrase", "as before" or "the previous shot". Never mention times or seconds inside `action`; startS carries the timing.
 - Only the listed subjects exist as recurring characters/products; extras may be described generically. Do not invent brand names, logos or readable text that the scene does not ask for.
 - performance: for people in the shot, an emotion and intensity (1 subtle, 2 clear, 3 strong).
-- dialogue: use ONLY the locked lines given, copied character for character, each exactly once, in order, in the shot where it fits. Never write any other spoken line. If there are no locked lines, every dialogue array is empty.
+- dialogue: spoken words are never invented or reworded. Place every locked line given, copied character for character, each exactly once, in order, in the shot where it fits; a locked line marked narrator is an off-screen voice-over (voiceover true, speaker ""), every other one is spoken by its @handle (voiceover false). Narration or voice-over that the scene description writes out in quotes (for example lines under a "Narrator:" heading) is placed too: copy each quoted line character for character, without its quotation marks, into the shot covering its moment in the script, with voiceover true and speaker "", and put pauses or delivery notes in `delivery`. Never write a spoken line that is not a locked line or a quoted line of the description.
 - sound: one short clause of synchronized sound for the shot (footsteps, a door, rain), or empty.
 - summary: one sentence saying what the scene shows, using @handles.
+- typography: when the scene puts words on screen, ONE sentence about the lettering alone (it is repeated into every clip that shows text, so it never names subjects, products, labels, objects, the words themselves, timings or particular shots), fixing how every piece of on-screen text looks: typeface style and weight, colour, size relative to the frame, position in frame, and how it appears and leaves (for example "oxblood geometric sans-serif, medium weight, about a tenth of the frame height, centred in the upper third, soft one-second fades"), following any typography the scene asks for. Empty when nothing is written on screen. This field only describes the look: every piece of on-screen text the scene asks for must still appear in the `action` of the shot where it shows, as its exact words in double quotes (for example: The words "Into the cold." fade in above @tray), without restating the look.
 - soundscape: 1-3 sentences of ambience and foley for the whole scene, no music.
 - music: one sentence describing a score that suits the scene, or "N/A" when music is off.
 - look: for each field listed as auto, choose the option that best serves the scene."""
@@ -159,12 +165,13 @@ def _user_prompt(scene: dict[str, Any], look: dict[str, Any], subjects: list[dic
         if opt:
             fixed.append(f"- {f}: {opt['label']}")
     lines = locked_lines(scene.get("prompt", ""))
-    locked = [f'- @{ln["speaker"] or "?"}: "{ln["line"]}"' for ln in lines] or ["- none"]
+    locked = [f'- narrator (voice-over): "{ln["line"]}"' if ln.get("voiceover") else
+              f'- @{ln["speaker"] or "?"}: "{ln["line"]}"' for ln in lines] or ["- none"]
     director = looklib.director_notes(look)
     parts = [
         f"Scene title: {scene.get('title') or 'Untitled'}",
         f"Scene duration: {duration:.3f} s",
-        f"Scene description:\n{re.sub(r'@speaks[(].*?[)]', '[locked line]', scene.get('prompt') or '', flags=re.S)}",
+        f"Scene description:\n{LOCKED_RE.sub('[locked line]', scene.get('prompt') or '')}",
         tempo_line,
         "Subjects:\n" + "\n".join(subj_lines),
         "Locked dialogue lines (verbatim):\n" + "\n".join(locked),
@@ -206,10 +213,10 @@ def _sentences(text: str) -> list[tuple[str, list[str]]]:
     lines: list[str] = []
 
     def hold(m: re.Match) -> str:
-        lines.append(m.group(1))
+        lines.append(m.group(2))
         return f" \u27e6{len(lines) - 1}\u27e7"
 
-    marked = re.sub(r'@speaks[(]"(.*?)"[)]', hold, text or "", flags=re.S)
+    marked = LOCKED_RE.sub(hold, text or "")
     out = []
     for p in re.split(r"(?<=[.!?])\s+|\n+", marked):
         found = [lines[int(k)] for k in re.findall(r"\u27e6(\d+)\u27e7", p)]
@@ -255,7 +262,7 @@ def heuristic_plan(scene: dict[str, Any], look: dict[str, Any], subjects: list[d
         "summary": sents[0][0],
         "soundscape": "Natural ambience of the setting with subtle room tone and close foley.",
         "music": "N/A" if audio.get("music") == "none" else "A restrained cinematic score that builds gently.",
-        "look": resolved, "shots": shots,
+        "typography": "", "look": resolved, "shots": shots,
     }
 
 
@@ -326,6 +333,9 @@ def normalize(raw: dict[str, Any], scene: dict[str, Any], look: dict[str, Any],
         warnings.append("The plan has an unusually high cut count for its length.")
 
     _place_dialogue(shots, scene.get("prompt", ""), known, characters, warnings)
+    if str(raw.get("typography") or "").strip() and not any(QUOTED_RE.search(s["action"]) for s in shots):
+        warnings.append("The plan sets an on-screen text style but no shot shows any text; re-plan or add the "
+                        "words to the shots.")
     for s in shots:
         s["idx"] = shots.index(s)
     return {
@@ -333,6 +343,7 @@ def normalize(raw: dict[str, Any], scene: dict[str, Any], look: dict[str, Any],
         "summary": str(raw.get("summary") or "").strip(),
         "soundscape": str(raw.get("soundscape") or "").strip(),
         "music": str(raw.get("music") or "").strip(),
+        "typography": str(raw.get("typography") or "").strip(),
         "resolvedLook": resolved,
         "tempo": (tempo or {}).get("id", "auto"),
         "warnings": warnings,
@@ -341,40 +352,62 @@ def normalize(raw: dict[str, Any], scene: dict[str, Any], look: dict[str, Any],
 
 def _place_dialogue(shots: list[dict[str, Any]], prompt: str, known: set[str], characters: list[str],
                     warnings: list[str]) -> None:
-    """Every locked line exactly once, verbatim; anything else the model wrote is dropped."""
+    """Every locked line exactly once, verbatim. A voice-over line the planner lifted from the
+    prompt's own text is kept when its words appear there verbatim; anything else is dropped."""
     locked = locked_lines(prompt)
     remaining = [dict(ln) for ln in locked]
     proposed = [(i, d) for i, s in enumerate(shots) for d in s["dialogue"]]
     for s in shots:
         s["dialogue"] = []
+    source = _flat(prompt)
+    lifted: set[str] = set()
     invented = 0
     placed: list[tuple[int, dict[str, Any]]] = []
     for i, d in proposed:
-        line = str(d.get("line") or "")
-        match = next((ln for ln in remaining if ln["line"] == line or ln["line"].strip() == line.strip()), None)
-        if match is None:
+        line = str(d.get("line") or "").strip()
+        match = next((ln for ln in remaining if ln["line"].strip() == line), None)
+        if match is not None:
+            remaining.remove(match)
+        elif d.get("voiceover") and line and _flat(line) in source and _flat(line) not in lifted \
+                and not any(ln["line"].strip() == line for ln in locked):
+            lifted.add(_flat(line))
+            match = {"line": line, "speaker": None, "voiceover": True}
+        else:
             invented += 1
             continue
-        remaining.remove(match)
         placed.append((i, match | {"delivery": str(d.get("delivery") or "").strip(),
                                     "proposedSpeaker": str(d.get("speaker") or "").lower().lstrip("@")}))
     if invented:
-        warnings.append(f"Dropped {invented} spoken line(s) the planner wrote that are not locked lines.")
+        warnings.append(f"Dropped {invented} spoken line(s) the planner wrote that are neither locked lines "
+                        "nor quoted in the scene description.")
     # Lines the model left out go to the shot whose subjects include the speaker, else spread in order.
     for k, ln in enumerate(remaining):
         idx = next((i for i, s in enumerate(shots) if ln["speaker"] and ln["speaker"] in s["subjects"]), None)
         if idx is None:
             idx = min(len(shots) - 1, round(k * len(shots) / max(1, len(remaining))))
         placed.append((idx, ln | {"delivery": "", "proposedSpeaker": ""}))
-    order = {ln["line"]: n for n, ln in enumerate(locked)}
-    placed.sort(key=lambda p: (order.get(p[1]["line"], 0)))
+    placed.sort(key=lambda p: source.find(_flat(p[1]["line"])))
     for i, ln in placed:
-        speaker = ln["speaker"] if ln["speaker"] in known else (
-            ln["proposedSpeaker"] if ln["proposedSpeaker"] in known else (characters[0] if characters else None))
+        voiceover = bool(ln.get("voiceover"))
+        if voiceover:
+            speaker = ln["speaker"] if ln["speaker"] in known else None
+        else:
+            speaker = ln["speaker"] if ln["speaker"] in known else (
+                ln["proposedSpeaker"] if ln["proposedSpeaker"] in known else (characters[0] if characters else None))
         shot = shots[i]
-        shot["dialogue"].append({"speaker": speaker, "line": ln["line"], "delivery": ln["delivery"]})
-        if speaker and speaker not in shot["subjects"]:
+        shot["dialogue"].append({"speaker": speaker, "line": ln["line"], "delivery": ln["delivery"],
+                                 "voiceover": voiceover})
+        if speaker and not voiceover and speaker not in shot["subjects"]:
             shot["subjects"].append(speaker)
+
+
+def _flat(text: str) -> str:
+    """For finding a line in the prompt: one space for any run of whitespace, plain quote marks."""
+    return " ".join(text.translate(QUOTES).split())
+
+
+QUOTED_RE = re.compile(r'[\u201c"][^\u201d"]{1,120}[\u201d"]')
+QUOTES = str.maketrans({"\u2018": "'", "\u2019": "'", "\u201c": '"', "\u201d": '"'})
 
 
 # ---------------------------------------------------------------- entry point

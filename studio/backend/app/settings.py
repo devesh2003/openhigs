@@ -17,7 +17,8 @@ PROVIDER_LABEL = {"qwen": "This GPU", "gemini": "Google", "azure": "Azure"}
 # Generate brief writer reasons (OpenH3-IR effort "max"); the planner and analysis answer directly.
 # confidential: explicit content and reference media stay on this server. Studio planning splits
 # into local redaction, a cloud plan of the sanitized scene, and local re-injection
-# (cine/confidential.py); Generate briefs and reference analysis run on the local model.
+# (cine/confidential.py). Generate briefs are written by the hosted model from a redacted compose
+# ask (confidential_brief.py); reference analysis and roles run on the local model.
 DEFAULTS: dict[str, Any] = {"llm": {"model": "qwen", "effort": "medium", "confidential": False,
                                     "thinking": {"generate": True, "planner": False, "analysis": False}}}
 LOCAL_WHEN_CONFIDENTIAL = ("generate", "analysis")

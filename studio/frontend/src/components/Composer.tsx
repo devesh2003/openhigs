@@ -85,7 +85,6 @@ export function Composer({ config, composer, health, submitting, onGenerate, onC
           <PromptInput
             value={state.prompt}
             onChange={(prompt) => patch({ prompt })}
-            maxChars={config.limits.prompt_chars}
             references={state.references}
             onSubmit={() => !disabled && onGenerate()}
           />

@@ -7,8 +7,8 @@ Order of preference (cinematic-studios.md section 7):
      budget is tight;
   3. extra angles and reference videos ranked by how often the clip's shots use the subject, then by
      continuity with the previous clip.
-When every subject of the scene fits, the scene's whole cast rides in every clip, which keeps the
-brief's subject definitions identical from clip to clip.
+Subjects the clip's shots do not show stay out: H3 draws whatever its references contain, so a
+product photo attached to a shot without the product leaks the photo's props and styling.
 """
 from __future__ import annotations
 
@@ -62,31 +62,15 @@ def route(*, clip_shots: list[dict[str, Any]], scene_shots: list[dict[str, Any]]
             log.append(f"@{h}: rides in every clip because the scene asks for "
                        + ("its movement." if h in (motions or []) else "it to perform a motion reference."))
     pinned = [s["handle"] for s in subjects if s.get("pinned") and s["handle"] not in in_clip]
-    in_scene = [h for h in dict.fromkeys(h for s in scene_shots for h in (s.get("subjects") or []))
-                if h in by_handle and h not in in_clip and h not in pinned]
     speakers = [h for h in dict.fromkeys((d.get("speaker") or "") for s in clip_shots for d in s.get("dialogue") or [])
                 if h in by_handle]
 
     def assets_of(s: dict[str, Any], kind: str) -> list[dict[str, Any]]:
         return [uploads[a] for a in s.get("assets") or [] if a in uploads and uploads[a]["kind"] == kind]
 
-    def hero_count(handles: list[str]) -> int:
-        return sum(1 for h in handles if assets_of(by_handle[h], "image"))
-
-    # Whole cast when it fits, so every clip of the scene carries the same subject definitions.
     candidates = in_clip + pinned
-    if hero_count(candidates + in_scene) <= b["images"]:
-        candidates += in_scene
-        if in_scene:
-            log.append("Scene cast fits the budget: "
-                       + ", ".join(f"@{h}" for h in in_scene) + " ride along for consistent definitions.")
-        # Scene-level order, so <Subject N> numbering is the same in every clip of the scene.
-        ranked = sorted(candidates, key=lambda h: (-_uses(scene_shots, h), h))
-    else:
-        skipped = [h for h in in_scene if assets_of(by_handle[h], "image")]
-        if skipped:
-            log.append("Budget too tight for the full scene cast; left out " + ", ".join(f"@{h}" for h in skipped) + ".")
-        ranked = sorted(candidates, key=lambda h: (-_uses(clip_shots, h), h not in previous, candidates.index(h)))
+    ranked = sorted(candidates, key=lambda h: (-_uses(clip_shots, h), h not in previous, -_uses(scene_shots, h),
+                                               candidates.index(h)))
 
     images: list[dict[str, Any]] = []
     videos: list[dict[str, Any]] = []
