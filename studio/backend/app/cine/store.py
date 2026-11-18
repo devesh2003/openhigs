@@ -23,9 +23,11 @@ class CineStore:
         return doc
 
     def _put(self, table: str, doc: dict[str, Any], parent_key: str | None) -> dict[str, Any]:
+        """Saves bump `version`, which PATCHes can pin with `ifVersion` (CineService.check_version)."""
         now = time.time()
         doc.setdefault("created_at", now)
         doc["updated_at"] = now
+        doc["version"] = int(doc.get("version") or 0) + 1
         self.db.doc_put(table, doc["id"], doc.get(parent_key) if parent_key else None, doc, now)
         return doc
 

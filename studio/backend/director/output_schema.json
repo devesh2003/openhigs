@@ -1,0 +1,12 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["status", "summary", "changes", "open_issues", "question"],
+  "properties": {
+    "status": {"type": "string", "enum": ["resolved", "needs_user", "budget_exhausted", "blocked"]},
+    "summary": {"type": "string"},
+    "changes": {"type": "array", "items": {"type": "string"}},
+    "open_issues": {"type": "array", "items": {"type": "string"}},
+    "question": {"type": "string"}
+  }
+}

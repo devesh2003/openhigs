@@ -7,7 +7,7 @@ from fastapi import APIRouter, HTTPException
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
-from .service import CineService, Conflict, StudioError
+from .service import CineService, Conflict, Stale, StudioError
 from .store import NotFound
 
 router = APIRouter(prefix="/api/studio")
@@ -25,9 +25,15 @@ def svc() -> CineService:
     return _service
 
 
+def _stale(e: Stale) -> HTTPException:
+    return HTTPException(409, {"message": str(e), "version": e.version, "stale": True})
+
+
 def guard(fn, *args, **kwargs):
     try:
         return fn(*args, **kwargs)
+    except Stale as e:
+        raise _stale(e)
     except NotFound as e:
         raise HTTPException(404, str(e).strip("'\""))
     except StudioError as e:
@@ -37,6 +43,8 @@ def guard(fn, *args, **kwargs):
 async def aguard(coro):
     try:
         return await coro
+    except Stale as e:
+        raise _stale(e)
     except NotFound as e:
         raise HTTPException(404, str(e).strip("'\""))
     except StudioError as e:
@@ -48,6 +56,7 @@ class NameBody(BaseModel):
 
 
 class ProjectPatch(BaseModel):
+    ifVersion: int | None = None     # 409 unless the project is still at this version
     name: str | None = None
     config: dict[str, Any] | None = None
     look: dict[str, Any] | None = None
@@ -55,6 +64,7 @@ class ProjectPatch(BaseModel):
 
 
 class SubjectBody(BaseModel):
+    ifVersion: int | None = None
     handle: str | None = None
     kind: str | None = None
     descriptor: str | None = None
@@ -68,6 +78,7 @@ class SubjectBody(BaseModel):
 
 
 class SceneBody(BaseModel):
+    ifVersion: int | None = None
     title: str | None = None
     prompt: str | None = None
     durationS: float | None = None
@@ -219,7 +230,7 @@ async def stitch_scene(sid: str, body: StitchBody):
 
 @router.patch("/clips/{cid}")
 async def patch_clip(cid: str, body: dict[str, Any]):
-    allowed = {"configOverrides", "brief", "selectedTake", "retention"}
+    allowed = {"configOverrides", "brief", "selectedTake", "retention", "ifVersion"}
     unknown = set(body) - allowed
     if unknown:
         raise HTTPException(400, f"Unknown clip fields: {sorted(unknown)}")

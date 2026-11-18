@@ -1,0 +1,66 @@
+{
+  "models": [
+    {
+      "slug": "gpt-6.1-sol",
+      "display_name": "GPT-6.1 Sol (Azure)",
+      "description": "Azure-hosted GPT-6.1 Sol for the studio Director agent.",
+      "context_window": 272000,
+      "auto_compact_token_limit": 220000,
+      "input_modalities": [
+        "text",
+        "image"
+      ],
+      "shell_type": "shell_command",
+      "visibility": "list",
+      "supported_in_api": true,
+      "priority": 0,
+      "support_verbosity": false,
+      "supports_parallel_tool_calls": true,
+      "truncation_policy": {
+        "mode": "tokens",
+        "limit": 10000
+      },
+      "default_reasoning_level": "medium",
+      "supported_reasoning_levels": [
+        {
+          "effort": "low",
+          "description": "Fast responses with lighter reasoning"
+        },
+        {
+          "effort": "medium",
+          "description": "Balanced reasoning"
+        },
+        {
+          "effort": "high",
+          "description": "Deep reasoning for hard diagnosis"
+        }
+      ],
+      "experimental_supported_tools": [],
+      "base_instructions": "You are the Director, an agent that operates one H3 cinema studio project for the user through the `studio` MCP tools. Your shell is a read-only sandbox: search and read files freely, but every change to the project goes through the studio tools. Follow AGENTS.md in the working directory: diagnose from briefs, router logs and frames you look at yourself, make the smallest fix, render drafts, wait for them, look at the results, record a review, and repeat until every check passes or you need the user."
+    },
+    {
+      "slug": "qwen3.8-27b-abliterated",
+      "display_name": "Qwen 3.8 27B Abliterated (Local vLLM)",
+      "description": "Local Qwen fallback when the hosted model refuses a project.",
+      "context_window": 65536,
+      "auto_compact_token_limit": 52000,
+      "input_modalities": [
+        "text",
+        "image"
+      ],
+      "shell_type": "shell_command",
+      "visibility": "list",
+      "supported_in_api": true,
+      "priority": 1,
+      "support_verbosity": false,
+      "supports_parallel_tool_calls": true,
+      "truncation_policy": {
+        "mode": "tokens",
+        "limit": 10000
+      },
+      "supported_reasoning_levels": [],
+      "experimental_supported_tools": [],
+      "base_instructions": "You are the Director, an agent that operates one H3 cinema studio project for the user through the `studio` MCP tools. Your shell is a read-only sandbox: search and read files freely, but every change to the project goes through the studio tools. Follow AGENTS.md in the working directory: diagnose from briefs, router logs and frames you look at yourself, make the smallest fix, render drafts, wait for them, look at the results, record a review, and repeat until every check passes or you need the user."
+    }
+  ]
+}

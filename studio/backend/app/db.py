@@ -74,7 +74,7 @@ CREATE TABLE IF NOT EXISTS uploads (
 """
 
 # Cinematic studio documents: one JSON blob per row, keyed by id, grouped by parent id.
-DOC_TABLES = ("cine_projects", "cine_subjects", "cine_scenes", "cine_clips")
+DOC_TABLES = ("cine_projects", "cine_subjects", "cine_scenes", "cine_clips", "agent_runs")
 DOC_SCHEMA = "".join(f"""
 CREATE TABLE IF NOT EXISTS {t} (
     id TEXT PRIMARY KEY,

@@ -19,12 +19,13 @@ from fastapi.staticfiles import StaticFiles
 from PIL import Image
 from pydantic import BaseModel, Field
 
-from . import config, confidential_brief, hosted, loras, media, settings
+from . import agent_runner, agent_scope, config, confidential_brief, hosted, loras, media, settings
 from .comfy import ComfyClient
 from .db import Database
 from . import analysis
 from .analysis import VideoAnalyst
 from .jobs import Broadcaster, JobManager, ValidationError, new_id, prepare_generate
+from .cine import frame_routes
 from .cine import routes as cine_routes
 from .cine.service import CineService
 
@@ -39,6 +40,8 @@ class State:
     jobs: JobManager
     analyst: VideoAnalyst
     cine: CineService
+    runs: agent_scope.Runs
+    director: agent_runner.Runner
 
 
 state = State()
@@ -122,6 +125,13 @@ async def lifespan(app: FastAPI):
     state.jobs.analyst = state.analyst
     state.cine = CineService(state.db, state.jobs, state.bus, _upload_api)
     cine_routes.bind(state.cine)
+    frame_routes.bind(state.cine)
+    state.runs = agent_scope.Runs(state.db)
+    agent_scope.bind(state.runs, state.cine, state.jobs)
+    state.director = agent_runner.Runner(state.runs, state.cine, state.jobs, state.bus)
+    state.director.recover()
+    agent_runner.bind(state.director)
+    state.director.start_scheduler()
     await state.analyst.start()
     await state.jobs.start()
     await state.cine.start()
@@ -132,6 +142,7 @@ async def lifespan(app: FastAPI):
         yield
     finally:
         purger.cancel()
+        await state.director.shutdown()
         await state.cine.stop()
         await state.jobs.stop()
         await state.analyst.stop()
@@ -160,6 +171,9 @@ async def log_requests(request: Request, call_next):
         log.info("%s %s -> %d (%.0f ms)", request.method, request.url.path, response.status_code,
                  (time.monotonic() - t0) * 1000)
     return response
+
+
+app.middleware("http")(agent_scope.middleware)
 
 
 @app.get("/api/config")
@@ -680,6 +694,11 @@ async def upscale(job_id: str, req: UpscaleRequest):
 @app.post("/api/jobs/{job_id}/cancel")
 async def cancel(job_id: str):
     job = await state.jobs.cancel(_get_job(job_id))
+    if (job.extra or {}).get("scope") == "studio" and job.extra.get("clip_id"):
+        try:
+            state.cine._release_cancelled(job.extra["clip_id"])
+        except Exception as e:  # the clip may be gone; the cancel itself succeeded
+            log.warning("release after cancel of %s: %s", job_id, e)
     return state.jobs.to_api(job)
 
 
@@ -690,6 +709,8 @@ async def delete(job_id: str):
 
 
 app.include_router(cine_routes.router)
+app.include_router(frame_routes.router)
+app.include_router(agent_runner.router)
 
 
 # ---------------------------------------------------------------- websocket

@@ -129,9 +129,10 @@ async def chat(target: dict[str, Any], body: dict[str, Any], timeout: float = 30
 
 
 async def gemini_video(target: dict[str, Any], system: str, parts: list[dict[str, Any]], *, max_tokens: int,
-                       temperature: float, timeout: float = 300.0) -> str:
-    """Gemini's native generateContent (takes inline video); returns the text parts joined."""
-    if settings.confidential():
+                       temperature: float, timeout: float = 300.0, unfiltered: bool = False) -> str:
+    """Gemini's native generateContent (takes inline video); returns the text parts joined.
+    `unfiltered`: the Director's review of its own renders, which runs without confidentiality for now."""
+    if settings.confidential() and not unfiltered:
         raise HostedBlocked("confidential mode: reference media stays on this server")
     body = {
         "systemInstruction": {"parts": [{"text": system}]},

@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
-import { AlertTriangle, Clapperboard, Layers, ListOrdered, Plus, RotateCcw, SlidersHorizontal, Users, type LucideIcon } from 'lucide-react'
+import { AlertTriangle, Bot, Clapperboard, Layers, ListOrdered, Plus, RotateCcw, SlidersHorizontal, Users, type LucideIcon } from 'lucide-react'
 import { cn } from '../lib/utils'
 import type { CompileConflict } from './api'
 import { ClipStrip } from './ClipStrip'
+import { DirectorPanel } from './DirectorPanel'
 import { Inspector } from './Inspector'
 import { isLive } from './lib'
 import { LibraryPanel, type PickAssets } from './LibraryPanel'
@@ -12,11 +13,12 @@ import { SceneEditor } from './SceneEditor'
 import { ShotList } from './ShotList'
 import { Timeline } from './Timeline'
 import type { CutResolution } from './types'
+import { useDirector } from './useDirector'
 import { useStudio } from './useStudio'
 import { Btn, ConfirmDialog, EmptyState, useIsMobile, type ConfirmRequest } from './ui'
 
 /** Phone layout shows one section at a time; desktop shows everything. */
-type Section = 'scene' | 'shots' | 'takes' | 'cast' | 'settings'
+type Section = 'scene' | 'shots' | 'takes' | 'cast' | 'settings' | 'director'
 
 const SECTIONS: Array<{ id: Section; label: string; icon: LucideIcon }> = [
   { id: 'scene', label: 'Scene', icon: Clapperboard },
@@ -24,9 +26,19 @@ const SECTIONS: Array<{ id: Section; label: string; icon: LucideIcon }> = [
   { id: 'takes', label: 'Takes', icon: Layers },
   { id: 'cast', label: 'Cast', icon: Users },
   { id: 'settings', label: 'Settings', icon: SlidersHorizontal },
+  { id: 'director', label: 'Director', icon: Bot },
 ]
 
 const SECTION_KEY = 'studio.section'
+const DIRECTOR_KEY = 'studio.director'
+
+function initialDirectorOpen(): boolean {
+  try {
+    return localStorage.getItem(DIRECTOR_KEY) === '1'
+  } catch {
+    return false
+  }
+}
 
 function initialSection(): Section {
   try {
@@ -48,9 +60,20 @@ export function StudioView({ active, onPickAssets }: { active: boolean; onPickAs
   const [confirm, setConfirm] = useState<ConfirmRequest | null>(null)
   const [section, setSection] = useState<Section>(initialSection)
   const [shotsDirty, setShotsDirty] = useState(false)
+  const [directorOpen, setDirectorOpen] = useState(initialDirectorOpen)
   const scrollBySection = useRef<Partial<Record<Section, number>>>({})
 
   const { bundle, projects } = studio
+  const director = useDirector(bundle?.project.id ?? null)
+  const directorNeedsYou = director.run?.status === 'needs_user'
+  const toggleDirector = useCallback((open: boolean) => {
+    setDirectorOpen(open)
+    try {
+      localStorage.setItem(DIRECTOR_KEY, open ? '1' : '0')
+    } catch {
+      /* storage unavailable */
+    }
+  }, [])
   const scenes = bundle?.scenes ?? []
   const scene = scenes.find((s) => s.id === sceneId) ?? scenes[0] ?? null
   const clip = scene?.clips.find((c) => c.id === clipId) ?? scene?.clips[0] ?? null
@@ -255,6 +278,32 @@ export function StudioView({ active, onPickAssets }: { active: boolean; onPickAs
           <Inspector studio={studio} scene={scene} clip={clip} onSelectClip={openClip} />
         </aside>
       </div>
+      {section === 'director' && (
+        <DirectorPanel director={director} className="h-[calc(100dvh-3.5rem-var(--footer-h)-3.5rem)] lg:hidden" />
+      )}
+      {bundle && (
+        <>
+          {directorOpen ? (
+            <DirectorPanel
+              director={director}
+              onClose={() => toggleDirector(false)}
+              className="fixed top-14 right-0 bottom-(--footer-h) z-[60] hidden w-[400px] border-l border-white/[0.08] shadow-2xl shadow-black/50 lg:flex"
+            />
+          ) : (
+            <button
+              type="button"
+              onClick={() => toggleDirector(true)}
+              className="fixed right-4 bottom-[calc(var(--footer-h)+1rem)] z-[55] hidden items-center gap-1.5 rounded-full border border-accent/40 bg-ink/90 px-3.5 py-2 text-[12.5px] font-medium text-accent shadow-lg shadow-black/40 backdrop-blur hover:bg-accent/10 lg:flex"
+            >
+              <Bot className="size-4" />
+              Director
+              {(director.active || directorNeedsYou) && (
+                <span className={cn('size-2 rounded-full', directorNeedsYou ? 'bg-amber-300' : 'animate-pulse bg-accent')} aria-label={directorNeedsYou ? 'needs you' : 'working'} />
+              )}
+            </button>
+          )}
+        </>
+      )}
       {scene && (
         <div
           className={cn(
@@ -281,6 +330,8 @@ export function StudioView({ active, onPickAssets }: { active: boolean; onPickAs
                 </span>
               ) : id === 'shots' && shotsDirty ? (
                 <span className="absolute -top-0.5 -right-1 size-2 rounded-full bg-amber-300 ring-2 ring-ink" aria-label="unsaved changes" />
+              ) : id === 'director' && (directorNeedsYou || director.active) ? (
+                <span className={cn('absolute -top-0.5 -right-1 size-2 rounded-full ring-2 ring-ink', directorNeedsYou ? 'bg-amber-300' : 'bg-accent')} aria-label={directorNeedsYou ? 'needs you' : 'working'} />
               ) : null
             return (
               <button

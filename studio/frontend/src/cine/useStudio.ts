@@ -218,7 +218,7 @@ export function useStudio() {
         if (msg.type === 'studio') {
           if (msg.project_id === projectRef.current) scheduleRefetch()
           else scheduleListRefresh()
-        } else if (msg.job.scope === 'studio') {
+        } else if (msg.type === 'job' && msg.job.scope === 'studio') {
           const job = msg.job
           setBundle((b) => (b ? mergeJob(b, job) : b))
         }

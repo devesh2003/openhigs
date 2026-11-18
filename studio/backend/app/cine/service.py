@@ -46,6 +46,26 @@ class Conflict(Exception):
         self.message, self.custom = message, custom
 
 
+class Stale(Exception):
+    """A PATCH pinned to a version that someone else has since replaced (a 409)."""
+
+    def __init__(self, what: str, have: int, want: int):
+        super().__init__(f"This {what} changed since you loaded it (version {have}, you had {want}); "
+                         "reload it and apply your change again.")
+        self.version = have
+
+
+def check_version(doc: dict[str, Any], body: dict[str, Any], what: str) -> None:
+    """Rejects a PATCH whose `ifVersion` is not the document's current version (UI and agent both write)."""
+    want = body.get("ifVersion")
+    have = int(doc.get("version") or 0)
+    if want is not None and int(want) != have:
+        raise Stale(what, have, int(want))
+
+
+HANDLE_MENTION = r"(?<![A-Za-z0-9_-])@{}(?![A-Za-z0-9_-])"
+
+
 def described(subjects: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Subjects with an empty descriptor take the vision model's description of their picture."""
     return [{**s, "descriptor": s["autoDescriptor"]} if not (s.get("descriptor") or "").strip() and s.get("autoDescriptor")
@@ -310,6 +330,7 @@ class CineService:
 
     def patch_project(self, pid: str, body: dict[str, Any]) -> dict[str, Any]:
         p = self.store.project(pid)
+        check_version(p, body, "project")
         if body.get("name") is not None:
             p["name"] = str(body["name"]).strip()[:80] or p["name"]
         for key in ("config", "look", "audio"):
@@ -338,10 +359,11 @@ class CineService:
 
     async def delete_project(self, pid: str) -> None:
         self.store.project(pid)
-        for scene in self.store.scenes(pid):
-            for job in self._delete_scene_takes(scene["id"]):
-                await self.jobs.delete(job)
-        self.store.delete_project(pid)
+        async with self.lock(f"project:{pid}"):
+            for scene in self.store.scenes(pid):
+                for job in self._delete_scene_takes(scene["id"]):
+                    await self.jobs.delete(job)
+            self.store.delete_project(pid)
 
     def _subject_fields(self, s: dict[str, Any], body: dict[str, Any], pid: str) -> None:
         if body.get("handle") is not None:
@@ -406,17 +428,50 @@ class CineService:
 
     def patch_subject(self, sid: str, body: dict[str, Any]) -> dict[str, Any]:
         s = self.store.subject(sid)
+        check_version(s, body, "subject")
+        old_handle = s["handle"]
         try:
             self._subject_fields(s, body, s["project_id"])
         except ConfigError as e:
             raise StudioError(str(e)) from e
         self.store.save_subject(s)
+        if s["handle"] != old_handle:
+            self._rename_mentions(s["project_id"], old_handle, s["handle"])
         if any(k in body for k in ("descriptor", "details", "assets", "voice", "motionMode", "motionWho", "pinned")):
             self._refresh_project_clips(s["project_id"])
         self.notify(s["project_id"])
         return self.subject_api(s)
 
+    def _rename_mentions(self, pid: str, old: str, new: str) -> None:
+        """A renamed handle keeps its scenes: @old becomes @new in prompts and shots."""
+        pat = re.compile(HANDLE_MENTION.format(re.escape(old)), re.I)
+
+        def sub(text: Any) -> Any:
+            return pat.sub(f"@{new}", text) if isinstance(text, str) else text
+
+        for sc in self.store.scenes(pid):
+            before = json.dumps([sc.get("prompt"), sc.get("shots")], sort_keys=True)
+            sc["prompt"] = sub(sc.get("prompt") or "")
+            for shot in sc.get("shots") or []:
+                shot["action"] = sub(shot.get("action"))
+                shot["sound"] = sub(shot.get("sound"))
+                shot["subjects"] = [new if h == old else h for h in shot.get("subjects") or []]
+                for perf in shot.get("performance") or []:
+                    if perf.get("subject") == old:
+                        perf["subject"] = new
+                for d in shot.get("dialogue") or []:
+                    if d.get("speaker") == old:
+                        d["speaker"] = new
+            if json.dumps([sc.get("prompt"), sc.get("shots")], sort_keys=True) != before:
+                self.store.save_scene(sc)
+                if sc.get("shots"):
+                    self._refresh_clips(sc["id"])
+
     async def describe_subject(self, sid: str) -> dict[str, Any]:
+        async with self.lock(f"subject:{sid}"):
+            return await self._describe_subject(sid)
+
+    async def _describe_subject(self, sid: str) -> dict[str, Any]:
         from .. import analysis
 
         s = self.store.subject(sid)
@@ -441,6 +496,7 @@ class CineService:
         except Exception as e:
             log.warning("describe_subject(%s) failed: %s", sid, e)
             raise StudioError(f"Could not generate description from attached images ({e}).") from e
+        s = self.store.subject(sid)  # edits made while the vision model ran are kept
         s["descriptor"] = str(out.get("descriptor") or s.get("descriptor") or "").strip()[:240]
         s["details"] = str(out.get("details") or s.get("details") or "").strip()[:1200]
         if s["descriptor"]:
@@ -526,6 +582,7 @@ class CineService:
 
     def patch_scene(self, sid: str, body: dict[str, Any]) -> dict[str, Any]:
         scene = self.store.scene(sid)
+        check_version(scene, body, "scene")
         project = self.store.project(scene["project_id"])
         self._scene_fields(scene, body, project)
         self.store.save_scene(scene)
@@ -564,12 +621,13 @@ class CineService:
 
     async def delete_scene(self, sid: str) -> None:
         scene = self.store.scene(sid)
-        for job in self._delete_scene_takes(sid):
-            await self.jobs.delete(job)
-        self.store.delete_scene(sid)
-        for i, s in enumerate(self.store.scenes(scene["project_id"])):
-            s["idx"] = i
-            self.store.save_scene(s)
+        async with self.lock(f"project:{scene['project_id']}"):
+            for job in self._delete_scene_takes(sid):
+                await self.jobs.delete(job)
+            self.store.delete_scene(sid)
+            for i, s in enumerate(self.store.scenes(scene["project_id"])):
+                s["idx"] = i
+                self.store.save_scene(s)
         self.notify(scene["project_id"])
 
     def reorder_scenes(self, pid: str, ids: list[str]) -> dict[str, Any]:
@@ -599,7 +657,12 @@ class CineService:
             text = await analysis.describe_identity(config.UPLOADS_DIR / f"{hero['id']}.{hero['ext']}")
             if text:
                 s["autoDescriptor"], s["autoFor"] = text, hero["id"]
-                self.store.save_subject(s)
+                try:
+                    fresh = self.store.subject(s["id"])
+                except NotFound:
+                    continue
+                fresh["autoDescriptor"], fresh["autoFor"] = text, hero["id"]
+                self.store.save_subject(fresh)
 
     async def _motion_notes(self, motion: dict[str, Any], subjects: list[dict[str, Any]],
                             uploads: dict[str, dict[str, Any]]) -> str:
@@ -645,16 +708,17 @@ class CineService:
             uploads = {uid: up for s in subjects for uid in s.get("assets") or [] if (up := self.db.get_upload(uid))}
             motion = motion_plan(scene, subjects, uploads)
             by_handle = {s["handle"]: s for s in subjects}
-            for h, m in motion.items():
-                dur = max((float(uploads[a].get("duration_s") or 0) for a in by_handle[h].get("assets") or []
+            for mh, m in motion.items():
+                dur = max((float(uploads[a].get("duration_s") or 0) for a in by_handle[mh].get("assets") or []
                            if uploads.get(a, {}).get("kind") == "video"), default=0.0)
                 if dur and float(scene["durationS"]) > dur + 0.5:
-                    warnings.append(f"@{h} is {dur:.1f} s but the scene is {float(scene['durationS']):.1f} s: past "
+                    warnings.append(f"@{mh} is {dur:.1f} s but the scene is {float(scene['durationS']):.1f} s: past "
                                     f"{dur:.1f} s the performers have no recorded moves and later clips reuse the "
                                     f"clip's end. Set the scene to {dur:.1f} s for one continuous performance.")
                 if not m["performers"]:
-                    warnings.append(f"@{h} is mentioned but no character is said to perform it; write "
-                                    f"\"@name and @name do @{h}\".")
+                    warnings.append(f"@{mh} is mentioned but no character is said to perform it; write "
+                                    f"\"@name and @name do @{mh}\".")
+            planned_from = (scene.get("prompt"), scene.get("durationS"))
             try:
                 if method == "llm":
                     await self._describe_subjects(scene, subjects)
@@ -665,6 +729,9 @@ class CineService:
             except (shotlib.PlanError, LLMError) as e:
                 raise StudioError(str(e)) from e
             scene = self.store.scene(sid)
+            if (scene.get("prompt"), scene.get("durationS")) != planned_from:
+                warnings.append("The prompt or duration changed while planning; these shots follow the earlier "
+                                "version. Plan again to use the current one.")
             scene["shots"] = result["shots"]
             scene["plan"] = {"hash": h, "method": result["method"], "at": result["at"],
                              "summary": result["summary"], "soundscape": result["soundscape"],
@@ -924,6 +991,7 @@ class CineService:
 
     def patch_clip(self, cid: str, body: dict[str, Any]) -> dict[str, Any]:
         clip = self.store.clip(cid)
+        check_version(clip, body, "clip")
         scene = self.store.scene(clip["scene_id"])
         project = self.store.project(scene["project_id"])
         recompile = False
@@ -1277,8 +1345,25 @@ class CineService:
     async def cancel_take(self, tid: str) -> dict[str, Any]:
         job, clip = self._take(tid)
         await self.jobs.cancel(job)
+        self._release_cancelled(clip["id"])
         scene = self.store.scene(clip["scene_id"])
+        self.notify(scene["project_id"], scene["id"])
         return self.scene_api(scene)
+
+    def _release_cancelled(self, clip_id: str) -> None:
+        """Clips waiting to continue a clip whose takes were all cancelled stop waiting (they would
+        otherwise stay 'waiting' forever, since dependents are released only by a finished take)."""
+        clip = self.store.clip(clip_id)
+        if any(t.status in ACTIVE for t in self.takes_of(clip_id)):
+            return
+        if clip.get("adoptNext"):
+            clip["adoptNext"] = False
+            self.store.save_clip(clip)
+        for other in self.store.clips(clip["scene_id"]):
+            if other.get("waitingFor") == clip_id and other.get("pendingTakes"):
+                other.update({"pendingTakes": 0, "waitingFor": None, "adoptNext": False})
+                self.store.save_clip(other)
+                self._release_cancelled(other["id"])
 
     async def delete_take(self, tid: str) -> dict[str, Any]:
         job, clip = self._take(tid)

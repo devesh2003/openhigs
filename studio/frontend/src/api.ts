@@ -200,7 +200,11 @@ export interface Health {
   llm_remote?: boolean
 }
 
-export type WsMessage = { type: 'job'; job: Job } | { type: 'studio'; project_id: string; scene_id?: string }
+export type WsMessage =
+  | { type: 'job'; job: Job }
+  | { type: 'studio'; project_id: string; scene_id?: string }
+  /** A Director run's event (see src/cine/director.ts for the event shapes). */
+  | { type: 'agent'; project_id: string; run_id: string; event: Record<string, unknown> }
 
 export class ApiError extends Error {
   status: number
@@ -414,6 +418,7 @@ function subscribeWs(onMessage: (msg: WsMessage) => void, onStatus: (connected: 
         const msg = JSON.parse(String(ev.data)) as WsMessage
         if (msg && msg.type === 'job' && msg.job) onMessage(msg)
         else if (msg && msg.type === 'studio' && typeof msg.project_id === 'string') onMessage(msg)
+        else if (msg && msg.type === 'agent' && typeof msg.run_id === 'string' && msg.event) onMessage(msg)
       } catch {
         /* ignore malformed frames */
       }
