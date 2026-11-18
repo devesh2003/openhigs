@@ -22,10 +22,14 @@ class ScoreTest(unittest.TestCase):
         self.assertIsNone(evaluate.line_coverage([], ["anything"])["coverage"])
 
     def test_take_score_uses_only_metrics_that_apply(self):
-        r = {"rubric": {"adherence": 5, "consistency": 5, "artifacts": 5, "aesthetic": 5, "text_correct": "none_expected"},
+        r = {"rubric": {"adherence": 10, "consistency": 10, "artifacts": 10, "aesthetic": 10, "text_correct": "none_expected"},
              "technical": {"frozen": 0.0, "black": 0.0}, "expectedText": [], "expectedLines": [], "narration": None,
              "audio": {"silent": False}}
         self.assertEqual(evaluate.score_take(r)["overall"], 100.0)
+        r["rubric"].update(text_correct="yes", text_seen="none")
+        self.assertIsNone(evaluate.score_take(r)["text"])  # nothing expected, nothing seen
+        r["rubric"]["text_seen"] = "SALE 50%"
+        self.assertEqual(evaluate.score_take(r)["text"], 0.0)  # unexpected lettering
         r["rubric"]["text_correct"] = "no"
         r["expectedText"] = ["Into the cold."]
         s = evaluate.score_take(r)
@@ -42,7 +46,7 @@ class ScoreTest(unittest.TestCase):
         self.assertEqual(s["overall"], 50.0)
 
     def test_cut_score(self):
-        same = {"join": "continues", "pixels": {"histCorr": 0.95, "structure": 0.9, "colorDelta": 2}, "rating": {"continuity": 5}}
+        same = {"join": "continues", "pixels": {"histCorr": 0.95, "structure": 0.9, "colorDelta": 2}, "rating": {"continuity": 10}}
         jump = {"join": "cut", "pixels": {"histCorr": -0.1, "structure": 0.0, "colorDelta": 38}, "rating": {"continuity": 2}}
         self.assertGreater(evaluate.score_cut(same), 90)
         self.assertLess(evaluate.score_cut(jump), 25)

@@ -40,18 +40,19 @@ WEIGHTS = {"adherence": 0.30, "consistency": 0.20, "artifacts": 0.15, "aesthetic
            "identity": 0.10, "narration": 0.15}
 
 TAKE_SYSTEM = (
-    "You are a strict QA reviewer for AI-generated film clips. You get a contact sheet of frames sampled in order "
-    "from one clip (labels give seconds into the clip) and what the clip was supposed to show. Score harshly and "
-    "concretely; 3 is mediocre, 5 is only for flawless work. Reply with JSON only."
+    "You are a strict QA reviewer for AI-generated film clips. You get a grid of frames sampled in order from one "
+    "clip (left to right, top to bottom; their times are listed in the text) and what the clip was supposed to show. "
+    "Score each dimension 0-10 harshly and concretely: 10 flawless, 8 broadcast-ready with tiny flaws, 6 usable but "
+    "clearly flawed, 4 major problems, 2 mostly wrong, 0 unrelated or broken. Reply with JSON only."
 )
 TAKE_SCHEMA = {
     "type": "object", "additionalProperties": False,
     "required": ["adherence", "consistency", "artifacts", "aesthetic", "text_seen", "text_correct", "shots", "issues"],
     "properties": {
-        "adherence": {"type": "integer", "minimum": 1, "maximum": 5},
-        "consistency": {"type": "integer", "minimum": 1, "maximum": 5},
-        "artifacts": {"type": "integer", "minimum": 1, "maximum": 5},
-        "aesthetic": {"type": "integer", "minimum": 1, "maximum": 5},
+        "adherence": {"type": "integer", "minimum": 0, "maximum": 10},
+        "consistency": {"type": "integer", "minimum": 0, "maximum": 10},
+        "artifacts": {"type": "integer", "minimum": 0, "maximum": 10},
+        "aesthetic": {"type": "integer", "minimum": 0, "maximum": 10},
         "text_seen": {"type": "string"},
         "text_correct": {"type": "string", "enum": ["yes", "no", "none_expected"]},
         "shots": {"type": "array", "items": {"type": "object", "additionalProperties": False,
@@ -63,14 +64,15 @@ TAKE_SCHEMA = {
 }
 CUT_SCHEMA = {
     "type": "object", "additionalProperties": False, "required": ["continuity", "differences"],
-    "properties": {"continuity": {"type": "integer", "minimum": 1, "maximum": 5},
+    "properties": {"continuity": {"type": "integer", "minimum": 0, "maximum": 10},
                    "differences": {"type": "array", "items": {"type": "string"}}},
 }
 NARRATION_SCHEMA_HINT = '{"heard": ["each spoken or narrated line, verbatim, in order"], "music": true|false}'
 
 
 def _pct(score: float | None) -> float | None:
-    return None if score is None else round(max(0.0, min(100.0, (float(score) - 1) / 4 * 100)), 1)
+    """A 0-10 rating as 0-100."""
+    return None if score is None else round(max(0.0, min(100.0, float(score) * 10)), 1)
 
 
 async def _qwen_json(content: list[dict[str, Any]], system: str, schema: dict[str, Any], max_tokens: int = 1500) -> dict:
@@ -86,7 +88,21 @@ async def _qwen_json(content: list[dict[str, Any]], system: str, schema: dict[st
     if r.status_code != 200:
         raise RuntimeError(f"local vision model HTTP {r.status_code}: {r.text[:200]}")
     from ..analysis import _parse_json_obj
-    return _parse_json_obj(r.json()["choices"][0]["message"].get("content") or "")
+    choice = r.json()["choices"][0]
+    text = choice["message"].get("content") or ""
+    try:
+        return _parse_json_obj(text)
+    except ValueError as e:
+        raise ValueError(f"{e} (finish={choice.get('finish_reason')}, answer={text[:160]!r})") from e
+
+
+async def _qwen_json_retry(content: list[dict[str, Any]], system: str, schema: dict[str, Any], max_tokens: int) -> dict:
+    """One retry with twice the budget: long issue lists sometimes run out of tokens mid-JSON."""
+    try:
+        return await _qwen_json(content, system, schema, max_tokens)
+    except ValueError as e:
+        log.info("rubric retry after: %s", e)
+        return await _qwen_json(content, system, schema, max_tokens * 2)
 
 
 async def _gemini_once(target: dict[str, Any], system: str, parts: list[dict[str, Any]], timeout: float = 90.0) -> str:
@@ -210,7 +226,7 @@ class Evaluator:
                 out[s["handle"]] = paths
         return out
 
-    async def _rubric(self, sheet: Path, clip: dict[str, Any], scene: dict[str, Any]) -> dict[str, Any]:
+    async def _rubric(self, sheet: Path, clip: dict[str, Any], scene: dict[str, Any], times: list[float]) -> dict[str, Any]:
         shots = clip.get("shots") or []
         start = float(clip.get("startS") or 0)
         lines = [f"Shot {i} (from {max(0.0, float(s.get('startS') or 0) - start):.1f} s, {s.get('framing')}, "
@@ -220,7 +236,8 @@ class Evaluator:
         cast = [f"@{h}: {(subjects[h].get('descriptor') or '')} {(subjects[h].get('details') or '')[:200]}".strip()
                 for h in dict.fromkeys(r.get("subject") for r in clip.get("refs") or [] if r.get("subject"))
                 if h in subjects]
-        user = ("What this clip should show:\n" + "\n".join(lines) +
+        user = (f"Frame times (seconds into the clip): {', '.join(f'{t:.1f}' for t in times)}\n\n"
+                "What this clip should show:\n" + "\n".join(lines) +
                 ("\n\nSubjects (@handles in the shots):\n" + "\n".join(cast) if cast else "") +
                 (f"\n\nOn-screen text expected (exact): {json.dumps(texts)}" if texts else
                  "\n\nNo on-screen text is expected; any visible lettering is an issue.") +
@@ -230,7 +247,8 @@ class Evaluator:
                 "of lettering visible, verbatim. text_correct: yes only if every expected string is legible and spelled "
                 "exactly. shots: one entry per planned shot. issues: concrete problems with times.")
         try:
-            return await _qwen_json([_image(sheet), {"type": "text", "text": user}], TAKE_SYSTEM, TAKE_SCHEMA)
+            return await _qwen_json_retry([_image(sheet), {"type": "text", "text": user + " Keep each issue under 25 words; "
+                                           "at most 6 issues."}], TAKE_SYSTEM, TAKE_SCHEMA, 2000)
         except Exception as e:  # the pixel metrics still stand
             log.warning("rubric for %s failed: %s", clip["id"], e)
             return {"error": str(e)[:300]}
@@ -276,13 +294,15 @@ class Evaluator:
         clip = view.clip
         scene = self.svc.store.scene(clip["scene_id"])
         sheet = await self.frames.sheet(tid, 8, out)
+        clean = await self.frames.sheet(tid, 8, out, labels=False)
+        times = [round((f["frame"] - view.keep_start) / FPS, 2) for f in clean["frames"]]
         if tech is None:
             job = {"takes": [{"id": tid, "video": str(view.video), "keep_start": view.keep_start,
                               "keep_end": view.keep_end, "chars": self._chars(clip)}]}
             tech = (await _worker(job))["takes"].get(tid, {})
         audio = await _loudness(view.video, view.keep_start / FPS, view.keep_end / FPS)
         lines = expected_lines(clip.get("shots") or [])
-        tasks = [self._rubric(sheet["sheet"], clip, scene) if rubric else asyncio.sleep(0, {}),
+        tasks = [self._rubric(clean["sheet"], clip, scene, times) if rubric else asyncio.sleep(0, {}),
                  self._narration(view, lines) if narration and lines else asyncio.sleep(0, None)]
         rub, narr = await asyncio.gather(*tasks)
         result = {"take": tid, "clip": clip["id"], "n": clip["idx"] + 1, "tier": self.frames.tier(view),
@@ -323,15 +343,24 @@ class Evaluator:
             rating: dict[str, Any] = {}
             if rubric:
                 try:
-                    rating = await _qwen_json([_image(Path(p["pair"]), 1600), {"type": "text", "text": (
+                    clean_pair = Path(str(p["pair"]).replace(".jpg", "_clean.jpg"))
+                    a_shot = ((a.get("shots") or [{}])[-1].get("action") or "")[:400]
+                    b_shot = ((b.get("shots") or [{}])[0].get("action") or "")[:400]
+                    rating = await _qwen_json_retry([_image(clean_pair if clean_pair.exists() else Path(p["pair"]), 1600),
+                                                     {"type": "text", "text": (
                         "Left: the last frame of one clip. Right: the first frame of the next clip in the same film. "
+                        f"Left was meant to show: {a_shot}\nRight was meant to show: {b_shot}\n"
+                        "When the right shot deliberately shows a different subject, product variant, place or step, "
+                        "that change is by design: judge only what both shots share (the same people, props, wardrobe, "
+                        "light, palette and style) and whether the change reads as an intended cut. "
                         + ("The second clip is meant to continue straight on from the first frame, so they should look "
                            "almost identical." if joined else
                            "There is a camera cut between them, so framing may change, but the same objects, people, "
                            "wardrobe, colours, props and lighting must stay consistent.")
                         + " On-screen titles and captions may appear or disappear at a cut: ignore them and judge only "
-                          "the physical scene. Rate continuity 1-5 (5 = seamless) and list every concrete difference.")}],
-                        "You check continuity between consecutive film shots. Reply with JSON only.", CUT_SCHEMA, 600)
+                          "the physical scene. Rate continuity 0-10 (10 seamless, 7 a believable cut, 4 an obvious "
+                          "mismatch, 0 unrelated) and list every concrete difference.")}],
+                        "You check continuity between consecutive film shots. Reply with JSON only.", CUT_SCHEMA, 800)
                 except Exception as e:
                     rating = {"error": str(e)[:200]}
             px = tech["pairs"].get(f"{ta}|{tb}", {})
@@ -355,12 +384,17 @@ def score_take(r: dict[str, Any]) -> dict[str, Any]:
     rub, tech, narr = r.get("rubric") or {}, r.get("technical") or {}, r.get("narration") or {}
     parts: dict[str, float | None] = {k: _pct(rub.get(k)) for k in ("adherence", "consistency", "artifacts", "aesthetic")}
     tc = rub.get("text_correct")
-    if tc is None or (tc == "none_expected" and not r.get("expectedText")):
+    seen = str(rub.get("text_seen") or "").strip().strip("[]").strip()
+    unexpected = bool(seen) and seen.lower().strip(".'\"") not in ("none", "no text", "n/a", "")
+    if tc is None:
         parts["text"] = None
-    else:
+    elif r.get("expectedText"):
         parts["text"] = 100.0 if tc == "yes" else 0.0
-    ids = [v["median"] for v in (tech.get("identity") or {}).values() if v.get("refFace") and v.get("median") is not None]
-    parts["identity"] = round(max(0.0, min(100.0, (sum(ids) / len(ids) - 0.25) / 0.35 * 100)), 1) if ids else None
+    else:
+        parts["text"] = 0.0 if unexpected else None  # lettering nobody asked for is a flaw
+    ids = [v.get("p75", v.get("median")) for v in (tech.get("identity") or {}).values()
+           if v.get("refFace") and v.get("median") is not None and float(v.get("faceRate") or 0) >= 0.2]
+    parts["identity"] = round(max(0.0, min(100.0, (sum(ids) / len(ids) - 0.2) / 0.4 * 100)), 1) if ids else None
     parts["narration"] = round(narr["coverage"] * 100, 1) if isinstance(narr, dict) and narr.get("coverage") is not None else None
     used = {k: v for k, v in parts.items() if v is not None}
     overall = None
@@ -394,4 +428,5 @@ def score_cut(c: dict[str, Any]) -> float | None:
         return round(pixel, 1)
     if pixel is None:
         return vlm
-    return round(0.7 * vlm + 0.3 * pixel, 1)
+    w = 0.7 if c["join"] == "continues" else 0.85  # a camera cut changes composition by design
+    return round(w * vlm + (1 - w) * pixel, 1)

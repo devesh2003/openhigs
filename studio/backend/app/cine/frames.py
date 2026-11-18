@@ -83,23 +83,27 @@ async def extract(video: Path, frames: list[int], out_dir: Path, stem: str, widt
     return out
 
 
-def grid(cells: list[tuple[Path, str]], cols: int, cell: int = SHEET_CELL, title: str = "") -> Image.Image:
-    """Images in a labelled grid (each fitted into a cell x cell box, label under it)."""
+def grid(cells: list[tuple[Path, str]], cols: int, cell: int = SHEET_CELL, title: str = "",
+         labels: bool = True) -> Image.Image:
+    """Images in a grid (each fitted into a cell x cell box), with the label under it unless `labels` is off
+    (a model judging on-screen text must not read the sheet's own labels)."""
     rows = (len(cells) + cols - 1) // cols
     top = LABEL_H + GAP if title else 0
-    sheet = Image.new("RGB", (cols * cell + (cols + 1) * GAP, top + rows * (cell + LABEL_H) + (rows + 1) * GAP), BG)
+    label_h = LABEL_H if labels else 0
+    sheet = Image.new("RGB", (cols * cell + (cols + 1) * GAP, top + rows * (cell + label_h) + (rows + 1) * GAP), BG)
     draw = ImageDraw.Draw(sheet)
     font = _font(16)
     if title:
         draw.text((GAP, GAP), title, fill=(235, 235, 235), font=_font(18))
     for i, (path, label) in enumerate(cells):
         x = GAP + (i % cols) * (cell + GAP)
-        y = top + GAP + (i // cols) * (cell + LABEL_H + GAP)
+        y = top + GAP + (i // cols) * (cell + label_h + GAP)
         with Image.open(path) as im:
             im = ImageOps.exif_transpose(im).convert("RGB")
             im.thumbnail((cell, cell), Image.LANCZOS)
             sheet.paste(im, (x + (cell - im.width) // 2, y + (cell - im.height) // 2))
-        draw.text((x + 4, y + cell + 5), label, fill=(198, 255, 61), font=font)
+        if labels:
+            draw.text((x + 4, y + cell + 5), label, fill=(198, 255, 61), font=font)
     return sheet
 
 
@@ -142,13 +146,14 @@ class Frames:
         return f"clip {view.clip['idx'] + 1}{' ' + view.clip['kind'] if view.clip.get('kind', 'scene') != 'scene' else ''}" \
                f", take #{no or '?'} ({view.take.id})"
 
-    async def sheet(self, tid: str, n: int, out: Path) -> dict[str, Any]:
+    async def sheet(self, tid: str, n: int, out: Path, labels: bool = True) -> dict[str, Any]:
         view = self.view(tid)
         frames = even_frames(view, max(2, min(16, n)))
         paths = await extract(view.video, frames, out, f"{tid}", width=SHEET_CELL * 2)
         cols = 4 if len(frames) > 6 else 3 if len(frames) > 4 else len(frames)
-        img = grid([(paths[f], view.label(f)) for f in frames], cols, title=self._take_name(view))
-        sheet = save(img, out / f"{tid}_sheet{len(frames)}.jpg")
+        img = grid([(paths[f], view.label(f)) for f in frames], cols, title=self._take_name(view) if labels else "",
+                   labels=labels)
+        sheet = save(img, out / f"{tid}_sheet{len(frames)}{'' if labels else '_clean'}.jpg")
         return {"sheet": sheet, "frames": [{"path": paths[f], "frame": f, "label": view.label(f)} for f in frames],
                 "take": tid, "clip": view.clip["id"], "keptSeconds": round(view.kept / FPS, 3),
                 "resolution": [view.take.width, view.take.height], "tier": self.tier(view)}
@@ -181,6 +186,7 @@ class Frames:
         img = grid([(pa, f"LAST of {self._take_name(a)}"), (pb, f"FIRST of {self._take_name(b)}")], 2, cell=768,
                    title="Cut boundary: does the second frame continue the first?")
         pair = save(img, out / f"boundary_{a.take.id}_{b.take.id}.jpg")
+        save(grid([(pa, ""), (pb, "")], 2, cell=768, labels=False), out / f"boundary_{a.take.id}_{b.take.id}_clean.jpg")
         return {"pair": pair, "last": {"path": pa, "take": a.take.id, "frame": fa},
                 "first": {"path": pb, "take": b.take.id, "frame": fb}}
 

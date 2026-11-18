@@ -114,6 +114,7 @@ def take_metrics(t: dict) -> dict:
                 per.append(max(float(e @ ref) for e in fs))
         chars[handle] = {"refFace": True, "faceRate": round(seen / max(1, len(frames[::2])), 3),
                          "median": round(float(np.median(per)), 3) if per else None,
+                         "p75": round(float(np.percentile(per, 75)), 3) if per else None,
                          "max": round(max(per), 3) if per else None}
     if chars:
         out["identity"] = chars

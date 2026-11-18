@@ -63,10 +63,20 @@ When the project is empty or the user describes a new film:
 3. **Create subjects** for everything that must stay the same: each product, person, recurring prop and key
    location, with their pictures (`create_subject`; `still_from_asset` turns a frame of a reference video into
    a picture). Write a descriptor and details that name colours, materials, shapes and any printed text.
+   **Invented characters and props** (nothing in the library, as in "an old lighthouse keeper"): do not ask
+   the user for pictures. Create the subject with a precise descriptor, render the clip that shows it most
+   clearly first and on its own, `grab_still` a clean, text-free frame of it (face and wardrobe, or the whole
+   prop), attach that as the subject's picture, then render the remaining clips so they all match it.
 4. **Write the scene prompt** as a short shooting script: one line per beat with its time window
    (`0-4 s: ...`), the framing, the action with `@handles`, exact on-screen text in double quotes, and
-   narration as `@narrates("...")` lines (or quoted lines under `Narrator:`). Write narration that fits the
-   time (about 2.5 words per second). End with the look in a sentence.
+   narration as `@narrates("...")` lines (or quoted lines under `Narrator:`). End with the look in a sentence.
+   - **Pacing:** commercials and shorts cut every 2.5-5 s (a 20 s spot has 5-8 shots, a 30 s short 6-9) with
+     varied framing (wide, medium, close-up, macro, product hero); use long holds only when the brief asks
+     for calm or a single take. Documentary pieces: 4-6 s holds.
+   - **Narration that fits:** about 2.3 words per second, every line inside one shot, nothing in the last
+     1.5 s of the scene (endings get cut off), and no line crossing a clip boundary. A product's closing line
+     (brand + tagline) goes 2-3 s before the end, not on the last frame.
+   - **On-screen text in drafts:** keep titles to 1-4 large words; drafts often garble small or long text.
 5. `create_scene`, `plan_scene`, read the planned shots (`get_scene`): dialogue holds every narration line,
    shots name the right `@handles`, no "the same / as before" wording. Fix with `edit_shots`, `compile_scene`.
 6. Decide the joins (next section), render drafts, look, evaluate, iterate.
@@ -111,6 +121,9 @@ carry over, so props, framing and light can jump at the cut. Tools, from light t
 - **Narration:** `@narrates("...")`, or quoted lines under a "Narrator:" heading, which the planner lifts word
   for word. Check every planned line landed in a shot's dialogue, then check the render (`transcribe`).
   Lines that do not fit their clip get cut off: shorten them or give them more time.
+- **Likeness of real people** (from the library) is weak when faces are small: frame them medium or closer
+  in the shots that matter, keep their subject's pictures to clear, well-lit faces, and compare with
+  `reference_vs_render` before accepting. In motion swaps, describe each performer by @handle in every shot.
 - **Format lives in config.** "Portrait 9:16" in a prompt changes nothing; set `output.aspect`.
 - **Re-planning is destructive.** It replaces the whole shot list. Prefer `edit_shots` + `compile_scene` for
   local fixes; re-plan when the prompt itself changed.
@@ -122,8 +135,10 @@ carry over, so props, framing and light can jump at the cut. Tools, from light t
 1. **Understand.** `overview`, then `get_scene`, `get_clip_brief` (what H3 actually reads) and `get_clip`
    (`routerLog`: which subjects reach the clip and why) for what the request touches.
 2. **Look before you judge.** For takes: `contact_sheet`, `boundary_pair` for every cut, `reference_vs_render`
-   for subjects that matter, `zoom` for text and small props, `transcribe` for narration and dialogue,
-   `review_video` for motion. Look at the images yourself; `describe_frames` is a second opinion.
+   for subjects that matter, `zoom` for text and small props, `transcribe` for narration and dialogue (every
+   clip that should speak), `review_video` for motion. Look at the images yourself; `describe_frames` is a
+   second opinion. At a cut, a deliberate change (the next product, the next step) is fine; what must not
+   change is what both shots share (the same person, prop, wardrobe, light).
 3. **Measure.** `evaluate_scene` scores every clip and cut (0-100) and lists issues: use it to find the weakest
    clips and cuts and to confirm a fix, not instead of looking.
 4. **Diagnose** to a cause in the brief, shots, references, joins or settings, not just a symptom.
