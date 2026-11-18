@@ -803,7 +803,11 @@ class CineService:
         plan = cliplib.plan_clips(cuts, duration, cfg)
         overlap = int(cfg["clip"]["overlapFrames"])
         max_frames = cliplib.clip_grid(cfg)[-1]
-        if any((c["startsInShot"] or (continuous and k > 0)) and round((c["endS"] - c["startS"]) * FPS) + overlap > max_frames
+        # clips set to join="continue" (by position) open on the previous clip's tail at a cut too
+        joined = {k for k, old in enumerate(scene_clips)
+                  if k > 0 and resolve_config(project, scene, old)["clip"].get("join") == "continue"}
+        if any((c["startsInShot"] or (continuous and k > 0) or k in joined)
+               and round((c["endS"] - c["startS"]) * FPS) + overlap > max_frames
                for k, c in enumerate(plan)):
             # leave room for the anchored overlap at in-shot seams
             tighter = deep_merge(cfg, {"clip": {"maxS": max(cfg["clip"]["minS"], cfg["clip"]["maxS"] - overlap / FPS),
@@ -829,7 +833,7 @@ class CineService:
                 if chain == int(ccfg["clip"]["maxChainDepth"]) + 1:
                     warnings.append(f"This continuous take is {chain} clips deep (past clip.maxChainDepth "
                                     f"{ccfg['clip']['maxChainDepth']}); picture quality can drift along long chains.")
-            elif span["startsInShot"] and k > 0:
+            elif (span["startsInShot"] or ccfg["clip"].get("join") == "continue") and k > 0:
                 chain += 1
                 if chain > int(ccfg["clip"]["maxChainDepth"]):
                     warnings.append(f"In-shot chain reached clip.maxChainDepth ({ccfg['clip']['maxChainDepth']}); "

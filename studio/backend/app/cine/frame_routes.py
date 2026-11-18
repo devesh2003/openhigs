@@ -6,6 +6,7 @@ outputs/frames for the UI."""
 from __future__ import annotations
 
 import base64
+import json
 import logging
 import time
 from pathlib import Path
@@ -225,7 +226,8 @@ async def text_in(path: Path) -> tuple[bool, str]:
 
 
 class StillBody(BaseModel):
-    at: float | None = None               # seconds into the kept window; default the middle
+    at: float | None = None               # seconds into the kept window (takes) or the video (assets)
+    position: str | None = None           # or: first | middle | last
     box: list[float] | None = None        # crop [x0, y0, x1, y1] as fractions
     object: str | None = None             # or: crop to this object (the local vision model finds it)
     name: str = ""
@@ -233,31 +235,20 @@ class StillBody(BaseModel):
     textCheckedByAgent: bool = False      # the caller looked at the frame itself and saw no text
 
 
-@router.post("/takes/{tid}/still")
-async def grab_still(tid: str, body: StillBody, request: Request):
-    """A reference image from a finished take: a frame inside the kept window, optionally cropped,
-    refused when it shows any writing (H3 copies text it sees in a reference)."""
+async def _save_still(src: Path, body: StillBody, work: Path, name: str, project_id: str | None,
+                      warnings: list[str]) -> dict[str, Any]:
+    """Crop, text check, save as a library asset, attach to a subject."""
     from ..jobs import new_id
     from PIL import Image as PILImage
 
-    svc, fr = _service, frames()
-    try:
-        view = fr.view(tid)
-        frame = view.frame_at(body.at, clamp=False) if body.at is not None else view.keep_start + view.kept // 2
-    except FrameError as e:
-        raise HTTPException(400, str(e))
-    except NotFound as e:
-        raise HTTPException(404, str(e).strip("'\""))
+    svc = _service
     if body.subjectId:
         try:
             subj = svc.store.subject(body.subjectId)
         except NotFound:
             raise HTTPException(404, f"Subject {body.subjectId} not found")
-        if subj["project_id"] != (view.take.extra or {}).get("project_id"):
+        if project_id and subj["project_id"] != project_id:
             raise HTTPException(400, "The subject belongs to another project.")
-    work = config.WORK_DIR / f"still_{tid}"
-    src = await guarded(media_extract(view, frame, work))
-    warnings: list[str] = []
     box = body.box
     if body.object and not box:
         box = await object_box(src, body.object)
@@ -271,10 +262,6 @@ async def grab_still(tid: str, body: StillBody, request: Request):
         if has:
             raise HTTPException(400, f"This frame shows writing ({words[:120]!r}); H3 would copy it into every clip "
                                      "that uses the reference. Crop it out (box/object) or pick another moment.")
-    tier = fr.tier(view)
-    if tier != "native":
-        warnings.append(f"The source take is a {tier}-tier render ({view.take.width}x{view.take.height}); its stills "
-                        "are soft, so prefer a native-tier take for references that need fine detail.")
     uid = new_id("u")
     dest = config.UPLOADS_DIR / f"{uid}.jpg"
     with PILImage.open(src) as im:
@@ -285,21 +272,117 @@ async def grab_still(tid: str, body: StillBody, request: Request):
         await media.video_thumb(dest, thumb)
     except media.MediaError:
         pass
-    t = (frame - view.keep_start) / FPS
-    label = (body.name.strip() or f"still clip {view.clip['idx'] + 1}")[:50]
-    name = f"{label} (take {tid} at {t:.2f}s)"
     svc.db.save_upload({"id": uid, "kind": "image", "filename": f"{uid}.jpg", "ext": "jpg", "mime": "image/jpeg",
                         "size": dest.stat().st_size, "width": w, "height": h, "duration_s": None,
-                        "has_thumb": int(thumb.exists()), "created_at": time.time(), "is_asset": 1,
-                        "name": name})
+                        "has_thumb": int(thumb.exists()), "created_at": time.time(), "is_asset": 1, "name": name})
     subject = None
     if body.subjectId:
         assets = list(svc.store.subject(body.subjectId).get("assets") or [])
         subject = svc.patch_subject(body.subjectId, {"assets": assets + [uid]})
     for f in work.glob("*"):
         f.unlink(missing_ok=True)
-    return {"asset": svc.upload_api(svc.db.get_upload(uid)), "sourceTake": tid, "frame": frame, "t": round(t, 3),
-            "crop": box, "warnings": warnings, "subject": subject}
+    return {"asset": svc.upload_api(svc.db.get_upload(uid)), "crop": box, "warnings": warnings, "subject": subject}
+
+
+@router.post("/takes/{tid}/still")
+async def grab_still(tid: str, body: StillBody, request: Request):
+    """A reference image from a finished take: a frame inside the kept window (or its first/last kept
+    frame), optionally cropped, refused when it shows any writing (H3 copies text it sees in a reference)."""
+    fr = frames()
+    try:
+        view = fr.view(tid)
+        if body.position == "first":
+            frame = view.keep_start
+        elif body.position == "last":
+            frame = view.keep_end - 1
+        elif body.at is not None:
+            frame = view.frame_at(body.at, clamp=False)
+        else:
+            frame = view.keep_start + view.kept // 2
+    except FrameError as e:
+        raise HTTPException(400, str(e))
+    except NotFound as e:
+        raise HTTPException(404, str(e).strip("'\""))
+    work = config.WORK_DIR / f"still_{tid}"
+    src = await guarded(media_extract(view, frame, work))
+    warnings: list[str] = []
+    tier = fr.tier(view)
+    if tier != "native":
+        warnings.append(f"The source take is a {tier}-tier render ({view.take.width}x{view.take.height}); its stills "
+                        "are soft, so prefer a native-tier take for references that need fine detail.")
+    t = (frame - view.keep_start) / FPS
+    label = (body.name.strip() or f"still clip {view.clip['idx'] + 1}")[:50]
+    out = await _save_still(src, body, work, f"{label} (take {tid} at {t:.2f}s)",
+                            (view.take.extra or {}).get("project_id"), warnings)
+    return {**out, "sourceTake": tid, "frame": frame, "t": round(t, 3)}
+
+
+def _asset_video(uid: str) -> tuple[dict[str, Any], Path]:
+    up = _service.db.get_upload(uid)
+    if not up or up.get("deleted_at"):
+        raise HTTPException(404, f"Asset {uid} not found")
+    path = config.UPLOADS_DIR / f"{up['id']}.{up['ext']}"
+    if up["kind"] not in ("video", "image") or not path.exists():
+        raise HTTPException(400, f"Asset {uid} is not a video or image on disk")
+    return up, path
+
+
+async def _frame_at_time(video: Path, t: float, dst: Path, width: int | None = None) -> Path:
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    vf = ["-vf", f"scale='min({width},iw)':-2"] if width else []
+    await media.run([config.FFMPEG, "-hide_banner", "-loglevel", "error", "-y", "-ss", f"{max(0.0, t):.3f}",
+                     "-i", str(video), "-frames:v", "1", *vf, "-q:v", "2", str(dst)], timeout=60)
+    if not dst.exists():
+        raise HTTPException(400, f"no frame at {t:.2f} s")
+    return dst
+
+
+@router.post("/assets/{uid}/still")
+async def asset_still(uid: str, body: StillBody, request: Request):
+    """A reference image from a library video (a frame at `at` seconds, or first/middle/last) or a crop
+    of a library image."""
+    up, path = _asset_video(uid)
+    work = config.WORK_DIR / f"still_{uid}"
+    work.mkdir(parents=True, exist_ok=True)
+    if up["kind"] == "image":
+        src, t = path, None
+    else:
+        dur = float(up.get("duration_s") or 0)
+        t = {"first": 0.0, "last": max(0.0, dur - 0.08), "middle": dur / 2}.get(body.position or "",
+                                                                             body.at if body.at is not None else dur / 2)
+        if not 0 <= t <= dur + 0.01:
+            raise HTTPException(400, f"at must be within the video (0-{dur:.2f} s)")
+        src = await _frame_at_time(path, t, work / "frame.png")
+    run = agent_scope.run_of(request)
+    label = (body.name.strip() or up.get("name") or uid)[:50]
+    name = f"{label} (from {up.get('name') or uid}{f' at {t:.2f}s' if t is not None else ''})"
+    out = await _save_still(src, body, work, name, run["project_id"] if run else None, [])
+    return {**out, "sourceAsset": uid, "t": t}
+
+
+@router.get("/frames/assets/{uid}/sheet")
+async def asset_sheet(uid: str, request: Request, n: int = 8, start: float = 0.0, end: float | None = None):
+    """A labelled contact sheet of a library video (or the image itself), to look at a reference."""
+    from .frames import grid, save
+
+    up, path = _asset_video(uid)
+    base = out_dir(request)
+    if up["kind"] == "image":
+        return {"sheet": {"path": str(path), "url": f"/media/uploads/{path.name}", "caption": up.get("name") or uid},
+                "kind": "image"}
+    dur = float(up.get("duration_s") or 0)
+    end = min(dur, end if end is not None else dur)
+    n = max(2, min(16, n))
+    times = [start + (end - start) * (i + 0.5) / n for i in range(n)]
+    cells = []
+    for i, t in enumerate(times):
+        p = await _frame_at_time(path, t, base[0] / f"{uid}_t{t:.2f}.jpg", width=960)
+        cells.append((p, f"t={t:.2f}s"))
+    cols = 4 if n > 6 else 3 if n > 4 else n
+    sheet = save(grid(cells, cols, title=f"{up.get('name') or uid} ({dur:.1f} s video)"), base[0] / f"{uid}_sheet{n}.jpg")
+    return {"sheet": file(sheet, base, f"Contact sheet of {up.get('name') or uid}"), "kind": "video",
+            "durationS": dur, "frames": [file(p, base, label) for p, label in cells],
+            "analysis": (up.get("analysis") or "")[:1500]}
 
 
 async def media_extract(view, frame: int, work: Path) -> Path:
@@ -352,20 +435,83 @@ async def review_video(tid: str, body: ReviewBody, request: Request):
             proxy = await _proxy(view, True, 12, work / "gemini.mp4")
             parts = [{"inline_data": {"mime_type": "video/mp4", "data": base64.b64encode(proxy.read_bytes()).decode()}},
                      {"text": question}]
+            from .evaluate import _gemini_once
             for target in targets:
                 try:
-                    text = await hosted.gemini_video(target, REVIEW_SYSTEM, parts, max_tokens=4000, temperature=0.2,
-                                                     timeout=180.0, unfiltered=True)
+                    text = await _gemini_once(target, REVIEW_SYSTEM, parts, timeout=120.0)
                     return {"model": target["label"], "heardAudio": True, "answer": text}
                 except hosted.HostedError as e:
                     log.warning("%s could not review %s (%s)", target["label"], tid, e)
         proxy = await _proxy(view, False, 4, work / "local.mp4")
         url = "data:video/mp4;base64," + base64.b64encode(proxy.read_bytes()).decode()
-        text = await local_chat([{"type": "video_url", "video_url": {"url": url}}, {"type": "text", "text": question}],
-                                REVIEW_SYSTEM + " (You cannot hear the audio; say so if asked about sound.)", 1600, 600)
-        return {"model": config.LLM_MODEL or "local", "heardAudio": False, "answer": text}
+        from .evaluate import transcribe
+        heard = await transcribe(view.video, view.keep_start / FPS, view.keep_end / FPS)
+        spoken = " / ".join(f"[{s['start']:.1f}s] {s['text']}" for s in heard.get("segments") or []) or "(no speech)"
+        text = await local_chat([{"type": "video_url", "video_url": {"url": url}}, {"type": "text", "text": (
+            f"{question}\n\nSpeech heard in the clip (speech-to-text): {spoken}")}],
+            REVIEW_SYSTEM + " You cannot hear the audio yourself; a transcript of the speech is given.", 1600, 600)
+        return {"model": config.LLM_MODEL or "local", "heardAudio": False, "transcript": heard.get("segments"),
+                "answer": text}
     except media.MediaError as e:
         raise HTTPException(500, f"ffmpeg: {e}")
     finally:
         for f in work.glob("*.mp4"):
             f.unlink(missing_ok=True)
+
+
+# ---------------------------------------------------------------- evaluation
+
+class EvalBody(BaseModel):
+    rubric: bool = True        # local Qwen VL rubric (adherence, consistency, artifacts, text)
+    narration: bool = True     # Gemini transcript of expected spoken/narrated lines
+    takes: dict[str, str] | None = None  # scenes: clip id -> take to judge instead of the selected one
+
+
+def _eval_dir(request: Request) -> Path:
+    d, _ = out_dir(request)
+    return d.parent / "eval" if agent_scope.run_of(request) else d / "eval"
+
+
+@router.post("/takes/{tid}/evaluate")
+async def evaluate_take(tid: str, body: EvalBody, request: Request):
+    from .evaluate import Evaluator
+    out = _eval_dir(request)
+    try:
+        r = await Evaluator(_service).take(tid, out, rubric=body.rubric, narration=body.narration)
+    except FrameError as e:
+        raise HTTPException(400, str(e))
+    except NotFound as e:
+        raise HTTPException(404, str(e).strip("'\""))
+    (out / f"take_{tid}.json").write_text(json.dumps(r, indent=1, default=str))
+    return r
+
+
+@router.post("/scenes/{sid}/evaluate")
+async def evaluate_scene(sid: str, body: EvalBody, request: Request):
+    from .evaluate import Evaluator
+    out = _eval_dir(request)
+    try:
+        r = await Evaluator(_service).scene(sid, out, takes=body.takes, rubric=body.rubric, narration=body.narration)
+    except FrameError as e:
+        raise HTTPException(400, str(e))
+    except NotFound as e:
+        raise HTTPException(404, str(e).strip("'\""))
+    out.mkdir(parents=True, exist_ok=True)
+    (out / f"scene_{sid}_{int(time.time())}.json").write_text(json.dumps(r, indent=1, default=str))
+    return r
+
+
+@router.get("/takes/{tid}/transcript")
+async def take_transcript(tid: str):
+    """What is spoken or narrated in a take's kept window (local speech-to-text), with timestamps."""
+    from .evaluate import transcribe
+    try:
+        view = frames().view(tid)
+    except FrameError as e:
+        raise HTTPException(400, str(e))
+    except NotFound as e:
+        raise HTTPException(404, str(e).strip("'\""))
+    r = await transcribe(view.video, view.keep_start / FPS, view.keep_end / FPS)
+    if "error" in r:
+        raise HTTPException(503, r["error"])
+    return r

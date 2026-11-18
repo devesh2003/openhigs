@@ -374,16 +374,19 @@ async def trim_asset(source_id: str, start_s: float, end_s: float, name: str | N
 
 
 @server.tool("grab_still", "Make a reference image from a frame of a finished take (for props or places the film "
-             "itself invented). The frame must be inside the take's kept window; crop with box [x0,y0,x1,y1] "
+             "itself invented). The frame must be inside the take's kept window (or position first|last for its "
+             "first/last kept frame); crop with box [x0,y0,x1,y1] "
              "(fractions) or object='the black tray'; frames with any writing are refused unless you looked and "
              "set text_checked_by_me. Prefer a native-tier take; attach to a subject with subject_id. Ask the user "
              "for identity/brand references (actors, products, logos) instead of grabbing those.",
-             obj({"take_id": STR, "at": NUM, "box": arr(NUM), "object": STR, "name": STR, "subject_id": STR,
+             obj({"take_id": STR, "at": NUM, "position": {"type": "string", "enum": ["first", "middle", "last"]},
+                  "box": arr(NUM), "object": STR, "name": STR, "subject_id": STR,
                   "text_checked_by_me": BOOL}, ("take_id", "name")))
 async def grab_still(take_id: str, name: str, at: float | None = None, box: list[float] | None = None,
-                     object: str | None = None, subject_id: str | None = None, text_checked_by_me: bool = False):
+                     object: str | None = None, subject_id: str | None = None, text_checked_by_me: bool = False,
+                     position: str | None = None):
     out = await api.call("POST", f"/api/studio/takes/{take_id}/still", json={
-        "at": at, "box": box, "object": object, "name": name, "subjectId": subject_id,
+        "at": at, "position": position, "box": box, "object": object, "name": name, "subjectId": subject_id,
         "textCheckedByAgent": text_checked_by_me})
     path = config.UPLOADS_DIR / f"{out['asset']['id']}.jpg"
     log_event("grab_still", take=take_id, asset=out["asset"]["id"])
@@ -619,6 +622,146 @@ async def take_media(take_id: str):
         except ValueError:
             pass
     return info
+
+
+# ---------------------------------------------------------------- continuity
+
+def _continuity(s: dict[str, Any]) -> dict[str, Any]:
+    eff = (s.get("effective") or {}).get("config") or {}
+    clips = s.get("clips") or []
+    by_id = {c["id"]: c for c in clips}
+    joins = []
+    for c in clips:
+        g = (c.get("guides") or [{}])[0]
+        src = by_id.get(g.get("clip_id") or "")
+        how = ("continues from " + (f"clip {src['idx'] + 1}" if src else g.get("clip_id", "?")) + f" ({c.get('leadFrames')} "
+               "anchored frames)") if c.get("guides") else ("starts the scene" if c.get("idx", 0) == 0 and c.get("kind", "scene") == "scene"
+                                                            else "independent (camera cut, re-anchors on references)")
+        joins.append({"clip": c["id"], "n": c.get("idx", 0) + 1, "kind": c.get("kind", "scene"),
+                      "span": [c.get("startS"), c.get("endS")], "startsInShot": c.get("startsInShot"),
+                      "join": ((c.get("resolvedConfig") or {}).get("clip") or {}).get("join", "auto"), "opens": how})
+    return {"scene": s["id"], "continuity": (eff.get("clip") or {}).get("continuity"),
+            "seams": (eff.get("clip") or {}).get("seams"), "overlapFrames": (eff.get("clip") or {}).get("overlapFrames"),
+            "maxChainDepth": (eff.get("clip") or {}).get("maxChainDepth"), "clips": joins}
+
+
+@server.tool("continuity", "How a scene's clips join: per clip whether it opens on the previous clip's last frames "
+             "(anchored, so the cut is seamless) or starts independently at a camera cut (re-anchored only on "
+             "references, so props and framing can jump).", obj({"scene_id": STR}, ("scene_id",)), readOnlyHint=True)
+async def continuity(scene_id: str):
+    return _continuity(snap.find_scene(await api.bundle(), scene_id))
+
+
+@server.tool("set_continuity", "Change how clips join, then recompile. mode: cuts (clips split at camera cuts, each "
+             "independent unless joined) or continuous (one unbroken take: every clip opens on the previous take's "
+             "last frames). seams: cut-only | allow-in-shot (clips may split mid-shot and continue the previous "
+             "take there). continue_clips: clip ids that must open on the previous clip's last frames even at a "
+             "camera cut (use when a cut must match: same tray, same hand, same light). independent_clips: undo that. "
+             "overlap_frames: 22 or 39 anchored frames. Joined clips render after the clip they continue.",
+             obj({"scene_id": STR, "mode": {"type": "string", "enum": ["cuts", "continuous"]},
+                  "seams": {"type": "string", "enum": ["cut-only", "allow-in-shot"]},
+                  "continue_clips": arr(STR), "independent_clips": arr(STR),
+                  "overlap_frames": {"type": "integer", "enum": [22, 39]}}, ("scene_id",)))
+async def set_continuity(scene_id: str, mode: str | None = None, seams: str | None = None,
+                         continue_clips: list[str] | None = None, independent_clips: list[str] | None = None,
+                         overlap_frames: int | None = None):
+    clip_cfg = {k: v for k, v in (("continuity", mode), ("seams", seams), ("overlapFrames", overlap_frames)) if v}
+    if clip_cfg:
+        s = snap.find_scene(await api.bundle(), scene_id)
+        await api.call("PATCH", f"/api/studio/scenes/{scene_id}",
+                       json={"configOverrides": {"clip": clip_cfg}, "ifVersion": s.get("version")})
+    for cid, join in [(c, "continue") for c in continue_clips or []] + [(c, None) for c in independent_clips or []]:
+        await api.call("PATCH", f"/api/studio/clips/{cid}", json={"configOverrides": {"clip": {"join": join}}})
+    try:
+        await api.call("POST", f"/api/studio/scenes/{scene_id}/compile", json={"overwriteCustom": False})
+    except ToolError as e:
+        if "conflict" not in str(e):
+            raise
+    log_event("set_continuity", scene=scene_id, mode=mode, seams=seams, cont=continue_clips, indep=independent_clips)
+    return {**_continuity(snap.find_scene(await api.bundle(), scene_id)),
+            "next": "Render the joined clips (render_scene renders a continuing clip after the one it continues), "
+                    "then check the cuts with boundary_pair."}
+
+
+@server.tool("edge_frames", "The first and last kept frames of a take side by side (what a viewer sees at its "
+             "start and end), e.g. to plan how the next clip should open.",
+             obj({"take_id": STR}, ("take_id",)), readOnlyHint=True)
+async def edge_frames(take_id: str):
+    r = await api.call("GET", f"/api/studio/frames/takes/{take_id}/at", params={"t": "0,9999", "full": "false"})
+    return _images(r["frames"]) + [{"first": r["frames"][0]["path"], "last": r["frames"][-1]["path"]}]
+
+
+@server.tool("look_at_asset", "Look at a library asset: a labelled contact sheet of a reference video (with its "
+             "analysis), or the image itself. Use before relying on a reference.",
+             obj({"asset_id": STR, "n": INT, "start": NUM, "end": NUM}, ("asset_id",)), readOnlyHint=True)
+async def look_at_asset(asset_id: str, n: int = 8, start: float = 0.0, end: float | None = None):
+    params: dict[str, Any] = {"n": n, "start": start}
+    if end is not None:
+        params["end"] = end
+    r = await api.call("GET", f"/api/studio/frames/assets/{asset_id}/sheet", params=params)
+    meta = {k: r.get(k) for k in ("kind", "durationS", "analysis") if r.get(k) is not None}
+    return _images([r["sheet"]]) + [meta]
+
+
+@server.tool("still_from_asset", "Make a reference image from a library video (frame at `at` seconds or position "
+             "first|middle|last) or a crop of a library image; box/object crop, text check and subject attach as in "
+             "grab_still. Use this to turn a reference video into a picture reference for a subject.",
+             obj({"asset_id": STR, "name": STR, "at": NUM, "position": {"type": "string", "enum": ["first", "middle", "last"]},
+                  "box": arr(NUM), "object": STR, "subject_id": STR, "text_checked_by_me": BOOL}, ("asset_id", "name")))
+async def still_from_asset(asset_id: str, name: str, at: float | None = None, position: str | None = None,
+                           box: list[float] | None = None, object: str | None = None, subject_id: str | None = None,
+                           text_checked_by_me: bool = False):
+    out = await api.call("POST", f"/api/studio/assets/{asset_id}/still", json={
+        "at": at, "position": position, "box": box, "object": object, "name": name, "subjectId": subject_id,
+        "textCheckedByAgent": text_checked_by_me})
+    path = config.UPLOADS_DIR / f"{out['asset']['id']}.jpg"
+    info = {"asset": {"id": out["asset"]["id"], "name": out["asset"]["name"]}, "t": out.get("t"), "crop": out.get("crop")}
+    log_event("still_from_asset", source=asset_id, asset=out["asset"]["id"])
+    return [Image(path, f"New reference {out['asset']['id']}"), info] if path.exists() else info
+
+
+# ---------------------------------------------------------------- evaluate
+
+def _brief_eval(r: dict[str, Any]) -> dict[str, Any]:
+    rub = r.get("rubric") or {}
+    narr = r.get("narration") or {}
+    return {"take": r["take"], "clip": r["clip"], "n": r["n"], "tier": r.get("tier"), "scores": r["scores"],
+            "issues": rub.get("issues") or [], "textSeen": rub.get("text_seen"), "expectedText": r.get("expectedText"),
+            "shotsShown": [s for s in rub.get("shots") or [] if not s.get("shown")],
+            "narration": {k: narr.get(k) for k in ("coverage", "lines", "heard", "error", "model") if k in narr} or None,
+            "technical": r.get("technical"), "audio": r.get("audio"), "sheet": r.get("sheet")}
+
+
+@server.tool("evaluate_take", "Score one finished take (0-100): Qwen-VL rubric on its frames against its planned "
+             "shots (adherence, consistency, artifacts, aesthetic, on-screen text read back), technical metrics "
+             "(sharpness, motion, frozen/black frames, flicker), identity against character references, and "
+             "narration heard vs expected (local speech-to-text). Use after looking yourself, to confirm.",
+             obj({"take_id": STR, "narration": BOOL}, ("take_id",)), readOnlyHint=True)
+async def evaluate_take(take_id: str, narration: bool = True):
+    r = await api.call("POST", f"/api/studio/takes/{take_id}/evaluate", json={"narration": narration})
+    log_event("evaluate_take", take=take_id, score=r["scores"].get("overall"))
+    return _brief_eval(r)
+
+
+@server.tool("evaluate_scene", "Score a whole scene: every clip's selected take (or `takes` {clip_id: take_id} "
+             "candidates) plus continuity at every cut (Qwen-VL rating and pixel similarity of the last/first "
+             "frames). Returns the overall score, per-clip scores and issues, and the weakest cuts.",
+             obj({"scene_id": STR, "takes": ANY_OBJ, "narration": BOOL}, ("scene_id",)), readOnlyHint=True)
+async def evaluate_scene(scene_id: str, takes: dict[str, str] | None = None, narration: bool = True):
+    r = await api.call("POST", f"/api/studio/scenes/{scene_id}/evaluate", json={"takes": takes, "narration": narration})
+    log_event("evaluate_scene", scene=scene_id, score=r["scores"].get("overall"))
+    return {"scores": r["scores"], "missingTakes": r.get("missingTakes"),
+            "clips": [_brief_eval(c) for c in r["clips"]],
+            "cuts": [{k: c.get(k) for k in ("from", "to", "takes", "join", "score", "pixels")} |
+                     {"differences": (c.get("rating") or {}).get("differences"), "pair": c.get("pair")}
+                     for c in sorted(r["cuts"], key=lambda c: c.get("score") or 0)]}
+
+
+@server.tool("transcribe", "What is spoken or narrated in a take (local speech-to-text, with timestamps in seconds "
+             "into the kept window). Use to check narration and dialogue.", obj({"take_id": STR}, ("take_id",)),
+             readOnlyHint=True)
+async def transcribe(take_id: str):
+    return await api.call("GET", f"/api/studio/takes/{take_id}/transcript")
 
 
 # ---------------------------------------------------------------- run

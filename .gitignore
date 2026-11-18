@@ -28,3 +28,4 @@ __pycache__/
 .env.real
 dist.next/
 dist.prev/
+asr-venv/

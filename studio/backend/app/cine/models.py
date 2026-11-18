@@ -16,6 +16,8 @@ SEAMS = ("cut-only", "allow-in-shot")
 # cuts: shots are camera cuts and clips split at them. continuous: the scene is one unbroken take whose
 # shots are beats joined by camera moves, and every clip opens on the previous take's last frames.
 CONTINUITY = ("cuts", "continuous")
+# per clip: "continue" opens the clip on the previous clip's last frames even at a camera cut
+JOINS = ("auto", "continue")
 TIERS = ("native", "draft", "rough")
 MASTER_TARGETS = ("none", "1080p", "2k")
 SUBJECT_KINDS = ("character", "product", "location", "prop", "style", "motion")
@@ -57,6 +59,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "allowOutsideTrained": False,
         "seams": "cut-only",
         "continuity": "cuts",
+        "join": "auto",
         "overlapFrames": 22,
         "maxChainDepth": 3,
     },
@@ -139,6 +142,8 @@ def validate_config(cfg: dict[str, Any]) -> dict[str, Any]:
         raise ConfigError(f"clip.seams must be one of {SEAMS}")
     if c.get("continuity", "cuts") not in CONTINUITY:
         raise ConfigError(f"clip.continuity must be one of {CONTINUITY}")
+    if c.get("join", "auto") not in JOINS:
+        raise ConfigError(f"clip.join must be one of {JOINS}")
     for key in ("targetS", "minS", "maxS"):
         if not isinstance(c[key], (int, float)) or not 0.2 <= float(c[key]) <= 60:
             raise ConfigError(f"clip.{key} must be a number of seconds")

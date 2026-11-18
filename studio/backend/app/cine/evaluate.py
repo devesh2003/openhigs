@@ -1,0 +1,397 @@
+"""Evaluation metrics for rendered takes and scenes (Director QA and self-checks).
+
+Per take (its kept window):
+  - technical (director/metrics_worker.py, OpenCV): sharpness, motion, frozen and black share,
+    flicker, hard cuts inside the clip; ArcFace identity against the characters' reference faces
+  - audio (ffmpeg volumedetect): mean and peak loudness, silence
+  - rubric (local Qwen VL on a labelled contact sheet plus the clip's planned shots): adherence to
+    the shots, within-clip consistency, artifacts, aesthetics, on-screen text read back verbatim
+  - narration (Gemini, which hears audio): how many expected spoken/narrated lines are heard
+Per cut: pixel continuity of the last/first frames and a Qwen VL continuity rating.
+Scores are 0-100; a take's score is a weighted mean of the metrics that apply to it, and a scene's
+is 75% its clips and 25% its cuts.
+"""
+from __future__ import annotations
+
+import asyncio
+import base64
+import difflib
+import json
+import logging
+import os
+import re
+from pathlib import Path
+from typing import Any
+
+import httpx
+
+from .. import config, hosted, media, settings
+from .frames import Frames
+from .models import FPS
+
+log = logging.getLogger("studio.cine.evaluate")
+
+METRICS_PYTHON = config.env("DIRECTOR_METRICS_PYTHON", "/home/ubuntu/production/venv/bin/python")
+WORKER = config.BACKEND_DIR / "director" / "metrics_worker.py"
+ASR_PYTHON = config.env("DIRECTOR_ASR_PYTHON", "/home/ubuntu/openhigs/asr-venv/bin/python")
+ASR_WORKER = config.BACKEND_DIR / "director" / "asr_worker.py"
+QUOTED = re.compile(r"[\"\u201c]([^\"\u201d]{2,120})[\"\u201d]")
+WEIGHTS = {"adherence": 0.30, "consistency": 0.20, "artifacts": 0.15, "aesthetic": 0.10, "text": 0.10,
+           "identity": 0.10, "narration": 0.15}
+
+TAKE_SYSTEM = (
+    "You are a strict QA reviewer for AI-generated film clips. You get a contact sheet of frames sampled in order "
+    "from one clip (labels give seconds into the clip) and what the clip was supposed to show. Score harshly and "
+    "concretely; 3 is mediocre, 5 is only for flawless work. Reply with JSON only."
+)
+TAKE_SCHEMA = {
+    "type": "object", "additionalProperties": False,
+    "required": ["adherence", "consistency", "artifacts", "aesthetic", "text_seen", "text_correct", "shots", "issues"],
+    "properties": {
+        "adherence": {"type": "integer", "minimum": 1, "maximum": 5},
+        "consistency": {"type": "integer", "minimum": 1, "maximum": 5},
+        "artifacts": {"type": "integer", "minimum": 1, "maximum": 5},
+        "aesthetic": {"type": "integer", "minimum": 1, "maximum": 5},
+        "text_seen": {"type": "string"},
+        "text_correct": {"type": "string", "enum": ["yes", "no", "none_expected"]},
+        "shots": {"type": "array", "items": {"type": "object", "additionalProperties": False,
+                                             "required": ["idx", "shown", "note"],
+                                             "properties": {"idx": {"type": "integer"}, "shown": {"type": "boolean"},
+                                                            "note": {"type": "string"}}}},
+        "issues": {"type": "array", "items": {"type": "string"}},
+    },
+}
+CUT_SCHEMA = {
+    "type": "object", "additionalProperties": False, "required": ["continuity", "differences"],
+    "properties": {"continuity": {"type": "integer", "minimum": 1, "maximum": 5},
+                   "differences": {"type": "array", "items": {"type": "string"}}},
+}
+NARRATION_SCHEMA_HINT = '{"heard": ["each spoken or narrated line, verbatim, in order"], "music": true|false}'
+
+
+def _pct(score: float | None) -> float | None:
+    return None if score is None else round(max(0.0, min(100.0, (float(score) - 1) / 4 * 100)), 1)
+
+
+async def _qwen_json(content: list[dict[str, Any]], system: str, schema: dict[str, Any], max_tokens: int = 1500) -> dict:
+    if config.MOCK:
+        return {}
+    body = {"model": config.LLM_MODEL, "temperature": 0.1, "max_tokens": max_tokens,
+            "chat_template_kwargs": {"enable_thinking": False},
+            "response_format": {"type": "json_schema", "json_schema": {"name": "eval", "schema": schema, "strict": True}},
+            "messages": [{"role": "system", "content": system}, {"role": "user", "content": content}]}
+    headers = {"Authorization": f"Bearer {config.LLM_API_KEY}"} if config.LLM_API_KEY else {}
+    async with httpx.AsyncClient(timeout=300.0) as c:
+        r = await c.post(f"{config.LLM_BASE_URL}/chat/completions", json=body, headers=headers)
+    if r.status_code != 200:
+        raise RuntimeError(f"local vision model HTTP {r.status_code}: {r.text[:200]}")
+    from ..analysis import _parse_json_obj
+    return _parse_json_obj(r.json()["choices"][0]["message"].get("content") or "")
+
+
+async def _gemini_once(target: dict[str, Any], system: str, parts: list[dict[str, Any]], timeout: float = 90.0) -> str:
+    """One bounded generateContent call (evaluation must not stall on a busy provider's retries)."""
+    body = {"systemInstruction": {"parts": [{"text": system}]}, "contents": [{"role": "user", "parts": parts}],
+            "generationConfig": {"temperature": 0.0, "maxOutputTokens": 2000,
+                                 "thinkingConfig": {"thinkingLevel": target["nothink"]}}}
+    try:
+        async with httpx.AsyncClient(timeout=timeout) as c:
+            r = await c.post(f"{config.GEMINI_BASE_URL}/models/{target['id']}:generateContent", json=body,
+                             headers={"x-goog-api-key": target["key"]})
+    except httpx.HTTPError as e:
+        raise hosted.HostedError(e.__class__.__name__) from e
+    if r.status_code != 200:
+        raise hosted.HostedError(f"HTTP {r.status_code}: {r.text[:200]}")
+    cand = (r.json().get("candidates") or [{}])[0]
+    text = "".join(p.get("text", "") for p in (cand.get("content") or {}).get("parts") or [] if not p.get("thought"))
+    if not text.strip():
+        raise hosted.HostedError(f"empty answer ({cand.get('finishReason')})")
+    return text
+
+
+def _image(path: Path, side: int = 1600) -> dict[str, Any]:
+    from ..analysis import _image_data_url
+    return {"type": "image_url", "image_url": {"url": _image_data_url(path, side)}}
+
+
+async def _worker(job: dict[str, Any]) -> dict[str, Any]:
+    if config.MOCK or not Path(METRICS_PYTHON).exists():
+        return {"takes": {}, "pairs": {}}
+    proc = await asyncio.create_subprocess_exec(METRICS_PYTHON, str(WORKER), stdin=asyncio.subprocess.PIPE,
+                                                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+    out, err = await asyncio.wait_for(proc.communicate(json.dumps(job).encode()), 600)
+    if proc.returncode != 0:
+        log.warning("metrics worker failed: %s", err.decode(errors="replace")[-500:])
+        return {"takes": {}, "pairs": {}}
+    return json.loads(out or b"{}")
+
+
+async def transcribe(video: Path, start: float, end: float) -> dict[str, Any]:
+    """Local speech-to-text of a time range (faster-whisper on CPU)."""
+    if config.MOCK or not Path(ASR_PYTHON).exists():
+        return {"error": "no local speech-to-text available"}
+    proc = await asyncio.create_subprocess_exec(ASR_PYTHON, str(ASR_WORKER), str(video), f"{start:.3f}", f"{end:.3f}",
+                                                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+                                                env={**os.environ, "HF_HUB_DISABLE_TELEMETRY": "1"})
+    try:
+        out, err = await asyncio.wait_for(proc.communicate(), 300)
+    except asyncio.TimeoutError:
+        proc.kill()
+        return {"error": "speech-to-text timed out"}
+    if proc.returncode != 0:
+        return {"error": err.decode(errors="replace")[-300:]}
+    return json.loads(out or b"{}")
+
+
+async def _loudness(video: Path, start: float, end: float) -> dict[str, Any]:
+    try:
+        cmd = [config.FFMPEG, "-hide_banner", "-nostats", "-ss", f"{start:.3f}", "-to", f"{end:.3f}", "-i", str(video),
+               "-af", "volumedetect", "-vn", "-f", "null", "-"]
+        proc = await asyncio.create_subprocess_exec(*cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+        _, err = await asyncio.wait_for(proc.communicate(), 120)
+        text = err.decode(errors="replace")
+        mean = re.search(r"mean_volume: (-?[\d.]+) dB", text)
+        peak = re.search(r"max_volume: (-?[\d.]+) dB", text)
+        if not mean:
+            return {"audio": False}
+        m = float(mean.group(1))
+        return {"audio": True, "meanDb": m, "peakDb": float(peak.group(1)) if peak else None, "silent": m < -50}
+    except (asyncio.TimeoutError, OSError) as e:
+        return {"audio": None, "error": str(e)}
+
+
+def expected_text(shots: list[dict[str, Any]]) -> list[str]:
+    return [m.group(1).strip() for s in shots for m in QUOTED.finditer(s.get("action") or "")]
+
+
+def expected_lines(shots: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [{"line": d.get("line"), "voiceover": bool(d.get("voiceover")), "speaker": d.get("speaker")}
+            for s in shots for d in s.get("dialogue") or [] if d.get("line")]
+
+
+def line_coverage(expected: list[str], heard: list[str]) -> dict[str, Any]:
+    """Share of expected lines heard (best fuzzy match >= 0.75 of normalised words)."""
+    norm = lambda t: re.sub(r"[^a-z0-9 ]+", "", (t or "").lower()).strip()  # noqa: E731
+    heard_all = " ".join(norm(h) for h in heard)
+    rows = []
+    for line in expected:
+        target = norm(line)
+        best = 0.0
+        if target and heard_all:
+            words = heard_all.split()
+            n = max(1, len(target.split()))
+            for i in range(max(1, len(words) - n + 1)):
+                window = " ".join(words[i:i + n + 2])
+                best = max(best, difflib.SequenceMatcher(None, target, window).ratio())
+        rows.append({"line": line, "match": round(best, 2), "heard": best >= 0.75})
+    return {"lines": rows, "coverage": round(sum(r["heard"] for r in rows) / len(rows), 3) if rows else None}
+
+
+class Evaluator:
+    def __init__(self, service: Any) -> None:
+        self.svc = service
+        self.frames = Frames(service)
+
+    def _chars(self, clip: dict[str, Any]) -> dict[str, list[str]]:
+        """Characters routed to this clip with their reference image paths (for identity)."""
+        out: dict[str, list[str]] = {}
+        scene = self.svc.store.scene(clip["scene_id"])
+        subjects = {s["handle"]: s for s in self.svc.store.subjects(scene["project_id"])}
+        for r in clip.get("refs") or []:
+            s = subjects.get(r.get("subject") or "")
+            if not s or s.get("kind") != "character":
+                continue
+            paths = []
+            for uid in s.get("assets") or []:
+                up = self.svc.db.get_upload(uid)
+                if up and up.get("kind") == "image":
+                    paths.append(str(config.UPLOADS_DIR / f"{up['id']}.{up['ext']}"))
+            if paths:
+                out[s["handle"]] = paths
+        return out
+
+    async def _rubric(self, sheet: Path, clip: dict[str, Any], scene: dict[str, Any]) -> dict[str, Any]:
+        shots = clip.get("shots") or []
+        start = float(clip.get("startS") or 0)
+        lines = [f"Shot {i} (from {max(0.0, float(s.get('startS') or 0) - start):.1f} s, {s.get('framing')}, "
+                 f"{s.get('movement')}): {s.get('action')}" for i, s in enumerate(shots)]
+        texts = expected_text(shots)
+        subjects = {s["handle"]: s for s in self.svc.store.subjects(scene["project_id"])}
+        cast = [f"@{h}: {(subjects[h].get('descriptor') or '')} {(subjects[h].get('details') or '')[:200]}".strip()
+                for h in dict.fromkeys(r.get("subject") for r in clip.get("refs") or [] if r.get("subject"))
+                if h in subjects]
+        user = ("What this clip should show:\n" + "\n".join(lines) +
+                ("\n\nSubjects (@handles in the shots):\n" + "\n".join(cast) if cast else "") +
+                (f"\n\nOn-screen text expected (exact): {json.dumps(texts)}" if texts else
+                 "\n\nNo on-screen text is expected; any visible lettering is an issue.") +
+                "\n\nScore: adherence (shots shown as described), consistency (subjects and props keep shape, colour, "
+                "count, wardrobe and setting across frames), artifacts (5 = clean; deduct for warped hands or faces, "
+                "melting objects, extra limbs, smears), aesthetic (light, composition, polish). text_seen: every piece "
+                "of lettering visible, verbatim. text_correct: yes only if every expected string is legible and spelled "
+                "exactly. shots: one entry per planned shot. issues: concrete problems with times.")
+        try:
+            return await _qwen_json([_image(sheet), {"type": "text", "text": user}], TAKE_SYSTEM, TAKE_SCHEMA)
+        except Exception as e:  # the pixel metrics still stand
+            log.warning("rubric for %s failed: %s", clip["id"], e)
+            return {"error": str(e)[:300]}
+
+    async def _narration(self, view, lines: list[dict[str, Any]]) -> dict[str, Any]:
+        """Expected spoken/narrated lines against what is heard: local speech-to-text first, Gemini if that
+        is unavailable."""
+        asr = await transcribe(view.video, view.keep_start / FPS, view.keep_end / FPS)
+        if "error" not in asr:
+            heard = [s["text"] for s in asr.get("segments") or []]
+            return {"model": "faster-whisper (local)", "heard": heard,
+                    **line_coverage([ln["line"] for ln in lines], heard)}
+        log.warning("local speech-to-text failed (%s); trying Gemini", asr["error"][:200])
+        from .frame_routes import _proxy
+        ids = [m["id"] for m in config.REMOTE_MODELS if m.get("video")]
+        targets = [t for t in (settings.target(i, "analysis") for i in ids) if t and t["provider"] == "gemini"]
+        if not targets or config.MOCK:
+            return {"error": "no audio-capable model available"}
+        work = config.WORK_DIR / f"narr_{view.take.id}"
+        work.mkdir(parents=True, exist_ok=True)
+        try:
+            proxy = await _proxy(view, True, 8, work / "n.mp4")
+            parts = [{"inline_data": {"mime_type": "video/mp4", "data": base64.b64encode(proxy.read_bytes()).decode()}},
+                     {"text": "Transcribe every spoken or narrated line you hear in this clip, verbatim, in order. "
+                              f"Reply with JSON only: {NARRATION_SCHEMA_HINT}"}]
+            for t in targets:
+                try:
+                    text = await _gemini_once(t, "You transcribe the audio of video clips exactly.", parts)
+                    from ..analysis import _parse_json_obj
+                    data = _parse_json_obj(text)
+                    heard = [str(h) for h in data.get("heard") or []]
+                    return {"model": t["label"], "heard": heard, **line_coverage([ln["line"] for ln in lines], heard)}
+                except (hosted.HostedError, ValueError) as e:
+                    log.warning("narration check with %s failed: %s", t["label"], e)
+            return {"error": "the audio model did not answer"}
+        finally:
+            for f in work.glob("*"):
+                f.unlink(missing_ok=True)
+
+    async def take(self, tid: str, out: Path, *, rubric: bool = True, narration: bool = True,
+                   tech: dict[str, Any] | None = None) -> dict[str, Any]:
+        view = self.frames.view(tid)
+        clip = view.clip
+        scene = self.svc.store.scene(clip["scene_id"])
+        sheet = await self.frames.sheet(tid, 8, out)
+        if tech is None:
+            job = {"takes": [{"id": tid, "video": str(view.video), "keep_start": view.keep_start,
+                              "keep_end": view.keep_end, "chars": self._chars(clip)}]}
+            tech = (await _worker(job))["takes"].get(tid, {})
+        audio = await _loudness(view.video, view.keep_start / FPS, view.keep_end / FPS)
+        lines = expected_lines(clip.get("shots") or [])
+        tasks = [self._rubric(sheet["sheet"], clip, scene) if rubric else asyncio.sleep(0, {}),
+                 self._narration(view, lines) if narration and lines else asyncio.sleep(0, None)]
+        rub, narr = await asyncio.gather(*tasks)
+        result = {"take": tid, "clip": clip["id"], "n": clip["idx"] + 1, "tier": self.frames.tier(view),
+                  "keptSeconds": round(view.kept / FPS, 2), "sheet": str(sheet["sheet"]), "technical": tech,
+                  "audio": audio, "rubric": rub, "expectedText": expected_text(clip.get("shots") or []),
+                  "expectedLines": lines, "narration": narr}
+        result["scores"] = score_take(result)
+        return result
+
+    async def scene(self, sid: str, out: Path, *, takes: dict[str, str] | None = None, rubric: bool = True,
+                    narration: bool = True) -> dict[str, Any]:
+        scene = self.svc.store.scene(sid)
+        clips = [self.svc.store.clip(c) for c in scene.get("sequence") or []]
+        chosen = []
+        for c in clips:
+            tid = (takes or {}).get(c["id"]) or c.get("selectedTake")
+            job = self.svc.jobs.jobs.get(tid or "")
+            if job and job.status == "done":
+                chosen.append((c, tid))
+        views = {tid: self.frames.view(tid) for _, tid in chosen}
+        pairs = []
+        for (a, ta), (b, tb) in zip(chosen, chosen[1:]):
+            if b["idx"] != a["idx"] + 1 and b.get("kind", "scene") == "scene" == a.get("kind", "scene"):
+                continue
+            pairs.append((a, ta, b, tb, await self.frames.boundary(a["id"], b["id"], out, ta, tb)))
+        job = {"takes": [{"id": tid, "video": str(views[tid].video), "keep_start": views[tid].keep_start,
+                          "keep_end": views[tid].keep_end, "chars": self._chars(c)} for c, tid in chosen],
+               "pairs": [{"id": f"{ta}|{tb}", "a": str(p["last"]["path"]), "b": str(p["first"]["path"])}
+                         for _, ta, _, tb, p in pairs]}
+        tech = await _worker(job)
+        clip_results = []
+        for c, tid in chosen:
+            clip_results.append(await self.take(tid, out, rubric=rubric, narration=narration,
+                                                tech=tech["takes"].get(tid, {})))
+        cut_results = []
+        for a, ta, b, tb, p in pairs:
+            joined = bool(b.get("guides")) and (b["guides"][0].get("clip_id") == a["id"])
+            rating: dict[str, Any] = {}
+            if rubric:
+                try:
+                    rating = await _qwen_json([_image(Path(p["pair"]), 1600), {"type": "text", "text": (
+                        "Left: the last frame of one clip. Right: the first frame of the next clip in the same film. "
+                        + ("The second clip is meant to continue straight on from the first frame, so they should look "
+                           "almost identical." if joined else
+                           "There is a camera cut between them, so framing may change, but the same objects, people, "
+                           "wardrobe, colours, props and lighting must stay consistent.")
+                        + " On-screen titles and captions may appear or disappear at a cut: ignore them and judge only "
+                          "the physical scene. Rate continuity 1-5 (5 = seamless) and list every concrete difference.")}],
+                        "You check continuity between consecutive film shots. Reply with JSON only.", CUT_SCHEMA, 600)
+                except Exception as e:
+                    rating = {"error": str(e)[:200]}
+            px = tech["pairs"].get(f"{ta}|{tb}", {})
+            cut = {"from": a["id"], "to": b["id"], "takes": [ta, tb], "join": "continues" if joined else "cut",
+                   "pixels": px, "rating": rating, "pair": str(p["pair"])}
+            cut["score"] = score_cut(cut)
+            cut_results.append(cut)
+        clip_scores = [r["scores"]["overall"] for r in clip_results if r["scores"]["overall"] is not None]
+        cut_scores = [c["score"] for c in cut_results if c["score"] is not None]
+        mean = lambda xs: round(sum(xs) / len(xs), 1) if xs else None  # noqa: E731
+        overall = None
+        if clip_scores:
+            overall = mean(clip_scores) if not cut_scores else round(0.75 * mean(clip_scores) + 0.25 * mean(cut_scores), 1)
+        missing = [c["id"] for c in clips if c["id"] not in {x["id"] for x, _ in chosen}]
+        return {"scene": sid, "clips": clip_results, "cuts": cut_results, "missingTakes": missing,
+                "scores": {"overall": overall, "clips": mean(clip_scores), "cuts": mean(cut_scores),
+                           "coverage": round(len(chosen) / max(1, len(clips)), 2)}}
+
+
+def score_take(r: dict[str, Any]) -> dict[str, Any]:
+    rub, tech, narr = r.get("rubric") or {}, r.get("technical") or {}, r.get("narration") or {}
+    parts: dict[str, float | None] = {k: _pct(rub.get(k)) for k in ("adherence", "consistency", "artifacts", "aesthetic")}
+    tc = rub.get("text_correct")
+    if tc is None or (tc == "none_expected" and not r.get("expectedText")):
+        parts["text"] = None
+    else:
+        parts["text"] = 100.0 if tc == "yes" else 0.0
+    ids = [v["median"] for v in (tech.get("identity") or {}).values() if v.get("refFace") and v.get("median") is not None]
+    parts["identity"] = round(max(0.0, min(100.0, (sum(ids) / len(ids) - 0.25) / 0.35 * 100)), 1) if ids else None
+    parts["narration"] = round(narr["coverage"] * 100, 1) if isinstance(narr, dict) and narr.get("coverage") is not None else None
+    used = {k: v for k, v in parts.items() if v is not None}
+    overall = None
+    if used:
+        w = sum(WEIGHTS[k] for k in used)
+        overall = sum(WEIGHTS[k] * v for k, v in used.items()) / w
+        penalty = 0.0
+        if float(tech.get("frozen") or 0) > 0.5:
+            penalty += 15
+        if float(tech.get("black") or 0) > 0.2:
+            penalty += 15
+        if r.get("expectedLines") and (r.get("audio") or {}).get("silent"):
+            penalty += 20
+        overall = round(max(0.0, overall - penalty), 1)
+    return {**parts, "overall": overall}
+
+
+def score_cut(c: dict[str, Any]) -> float | None:
+    rating = (c.get("rating") or {}).get("continuity")
+    px = c.get("pixels") or {}
+    vlm = _pct(rating)
+    pixel = None
+    if "histCorr" in px:
+        if c["join"] == "continues":
+            pixel = max(0.0, min(100.0, (px["structure"] * 0.6 + px["histCorr"] * 0.4) * 100))
+        else:
+            pixel = max(0.0, min(100.0, px["histCorr"] * 100 - max(0.0, px["colorDelta"] - 10) * 2))
+    if vlm is None and pixel is None:
+        return None
+    if vlm is None:
+        return round(pixel, 1)
+    if pixel is None:
+        return vlm
+    return round(0.7 * vlm + 0.3 * pixel, 1)
