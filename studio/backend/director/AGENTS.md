@@ -90,7 +90,10 @@ A compile that would overwrite hand-edited briefs is refused with the clip ids; 
 9. **Repeat** from 3 until every check passes, the budget runs out, or you need the user.
 
 When a tool returns `needs_confirmation`, call `ask_user` with its confirm key and options like
-["Approve", "Decline"], then end the turn. When it returns `budget_exhausted`, record a review and finish.
+["Approve", "Decline"], then end the turn. When you ask permission before trying (for example a
+native-tier render), pass the key yourself: `full_quality`, `takes:N`, `master`, `delete_<kind>:<id>`,
+`compile_overwrite:<scene_id>`; without it the user's approval cannot take effect. When a tool returns
+`budget_exhausted`, record a review and finish.
 
 ## Finishing
 

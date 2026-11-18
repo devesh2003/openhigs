@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import io
 import json
 import logging
 import sys
@@ -37,9 +38,24 @@ class Tool:
     annotations: dict[str, Any] = field(default_factory=dict)
 
 
+MODEL_IMAGE_SIDE = 1280
+
+
 def image_content(img: Image) -> list[dict[str, Any]]:
-    data = img.path.read_bytes()
-    mime = "image/png" if img.path.suffix.lower() == ".png" else "image/jpeg"
+    """The image for the model, at most MODEL_IMAGE_SIDE on its long side: every image stays in the
+    conversation and is re-sent each turn, so size is paid many times (the file keeps full size)."""
+    from PIL import Image as PILImage
+
+    with PILImage.open(img.path) as im:
+        if max(im.size) > MODEL_IMAGE_SIDE:
+            im = im.convert("RGB")
+            im.thumbnail((MODEL_IMAGE_SIDE, MODEL_IMAGE_SIDE), PILImage.LANCZOS)
+            buf = io.BytesIO()
+            im.save(buf, "JPEG", quality=85)
+            data, mime = buf.getvalue(), "image/jpeg"
+        else:
+            data = img.path.read_bytes()
+            mime = "image/png" if img.path.suffix.lower() == ".png" else "image/jpeg"
     out = [{"type": "image", "data": base64.b64encode(data).decode(), "mimeType": mime}]
     out.append({"type": "text", "text": f"{img.caption + ' ' if img.caption else ''}(saved at {img.path})"})
     return out

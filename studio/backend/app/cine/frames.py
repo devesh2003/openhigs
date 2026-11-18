@@ -7,6 +7,7 @@ sees. The labels drawn on sheets are for whoever reviews them; these images are 
 from __future__ import annotations
 
 import hashlib
+import secrets
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -65,14 +66,15 @@ async def extract(video: Path, frames: list[int], out_dir: Path, stem: str, widt
     if not want:
         return {}
     out_dir.mkdir(parents=True, exist_ok=True)
-    tmp = out_dir / f".{stem}_%03d.jpg"
+    tag = secrets.token_hex(4)  # parallel calls on one take must not share temp names
+    tmp = out_dir / f".{stem}_{tag}_%03d.jpg"
     expr = "+".join(f"eq(n,{f})" for f in want)
     vf = f"select='{expr}'" + (f",scale='min({width},iw)':-2" if width else "")
     await media.run([config.FFMPEG, "-hide_banner", "-loglevel", "error", "-y", "-i", str(video), "-vf", vf,
                      "-vsync", "0", "-q:v", "2", str(tmp)], timeout=180)
     out: dict[int, Path] = {}
     for i, f in enumerate(want, start=1):
-        src = out_dir / f".{stem}_{i:03d}.jpg"
+        src = out_dir / f".{stem}_{tag}_{i:03d}.jpg"
         if not src.exists():
             raise FrameError(f"frame {f} could not be read from {video.name}")
         dst = out_dir / f"{stem}_f{f}.jpg"

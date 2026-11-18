@@ -82,6 +82,12 @@ class FramesTest(Fixture):
         for f in r["frames"]:
             self.assertAlmostEqual(red(f["path"]), 10 * f["frame"], delta=6)
 
+    def test_parallel_calls_on_one_take(self):
+        async def go():
+            return await asyncio.gather(*[self.f.at("j_a", [0, 0.3], False, self.out) for _ in range(5)],
+                                        self.f.sheet("j_a", 6, self.out), self.f.boundary("c_0", "c_1", self.out))
+        self.assertEqual(len(asyncio.run(go())), 7)
+
     def test_contact_sheet(self):
         r = asyncio.run(self.f.sheet("j_a", 6, self.out))
         self.assertEqual([f["frame"] for f in r["frames"]], [2, 5, 9, 12, 16, 19])

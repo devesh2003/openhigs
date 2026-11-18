@@ -636,10 +636,12 @@ async def record_review(summary: str, checks: list[dict[str, Any]], next_actions
                           json={"summary": summary, "checks": checks, "nextActions": next_actions or []})
 
 
-@server.tool("ask_user", "Ask the user a question (clarification, a missing reference, or a confirmation with the "
-             "`confirm` key a tool gave you). Then end your turn with status needs_user; the run resumes with "
-             "their answer.", obj({"question": STR, "options": arr(STR), "confirm": STR, "wants_upload": BOOL},
-                                  ("question",)))
+@server.tool("ask_user", "Ask the user a question (clarification, a missing reference, or permission). Then end "
+             "your turn with status needs_user; the run resumes with their answer. When asking permission for a "
+             "gated action, pass its `confirm` key so an approval takes effect: full_quality (native tier or "
+             "standard/high quality), takes:N, master, delete_<scene|subject|clip|take>:<id>, "
+             "compile_overwrite:<scene_id>, or the key a needs_confirmation error gave you.",
+             obj({"question": STR, "options": arr(STR), "confirm": STR, "wants_upload": BOOL}, ("question",)))
 async def ask_user(question: str, options: list[str] | None = None, confirm: str | None = None,
                    wants_upload: bool = False):
     await api.call("POST", "/api/studio/director/run/question", json={

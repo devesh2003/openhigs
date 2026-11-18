@@ -345,18 +345,20 @@ async def review_video(tid: str, body: ReviewBody, request: Request):
     work = config.WORK_DIR / f"review_{tid}"
     work.mkdir(parents=True, exist_ok=True)
     question = f"{body.question}\n\nThe clip is {view.kept / FPS:.2f} s long."
-    target = settings.target(REVIEW_MODEL, "analysis")
+    ids = [REVIEW_MODEL] + [m["id"] for m in config.REMOTE_MODELS if m.get("video") and m["id"] != REVIEW_MODEL]
+    targets = [t for t in (settings.target(i, "analysis") for i in ids) if t and t["provider"] == "gemini"]
     try:
-        if target and target["provider"] == "gemini" and not config.MOCK:
+        if targets and not config.MOCK:
             proxy = await _proxy(view, True, 12, work / "gemini.mp4")
-            try:
-                text = await hosted.gemini_video(
-                    target, REVIEW_SYSTEM,
-                    [{"inline_data": {"mime_type": "video/mp4", "data": base64.b64encode(proxy.read_bytes()).decode()}},
-                     {"text": question}], max_tokens=4000, temperature=0.2, unfiltered=True)
-                return {"model": target["label"], "heardAudio": True, "answer": text}
-            except hosted.HostedError as e:
-                log.warning("%s could not review %s (%s); using the local model", target["label"], tid, e)
+            parts = [{"inline_data": {"mime_type": "video/mp4", "data": base64.b64encode(proxy.read_bytes()).decode()}},
+                     {"text": question}]
+            for target in targets:
+                try:
+                    text = await hosted.gemini_video(target, REVIEW_SYSTEM, parts, max_tokens=4000, temperature=0.2,
+                                                     timeout=180.0, unfiltered=True)
+                    return {"model": target["label"], "heardAudio": True, "answer": text}
+                except hosted.HostedError as e:
+                    log.warning("%s could not review %s (%s)", target["label"], tid, e)
         proxy = await _proxy(view, False, 4, work / "local.mp4")
         url = "data:video/mp4;base64," + base64.b64encode(proxy.read_bytes()).decode()
         text = await local_chat([{"type": "video_url", "video_url": {"url": url}}, {"type": "text", "text": question}],
