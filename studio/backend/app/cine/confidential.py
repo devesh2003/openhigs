@@ -57,11 +57,24 @@ STAND_IN = {
 }
 
 STYLE_RULES = (
-    "Recurring style reference: any subject of kind `style` (for example @style01) is passed across ALL scenes as "
-    "its supposed recurring reference for the character's outfit and styling. Ensure this style still applies to "
-    "the character across the scene, include its @handle in `subjects` of the shots so the reference stays routed, "
-    "and dynamically adjust how the style applies in each shot based on what the scene and actions require "
-    "(change, enhance, shift, unfasten, partially remove, or completely remove it as required by the scene and actions)."
+    "Recurring style reference: any subject of kind `style` (for example @style01) included in this scene's "
+    "Subjects list is passed as the recurring outfit and styling reference for the character the prompt assigns it "
+    "to. Ensure this style applies to that character across the scene, include its @handle in `subjects` of the "
+    "shots so the reference stays routed, and dynamically adjust how the style applies in each shot based on what "
+    "the scene and actions require (change, enhance, shift, unfasten, partially remove, or completely remove it as "
+    "required by the scene and actions)."
+)
+
+MULTI_SWAP_RULES = (
+    "Multi-character video replacement & wardrobe matching: when two or more characters perform a `@motion` video "
+    "reference together (e.g. `@su and @devesh do @ref01`), EVERY listed performer replaces their corresponding "
+    "person in the source video. Include ALL active character @handles in `subjects` of the shots where they appear, "
+    "describe their joint interactions and positions accurately, and ensure each character strictly performs the "
+    "exact same movements, poses, blocking, and timing as their original counterpart in the video. Honor each "
+    "character's specified wardrobe adaptation across every shot — specifically, when a character (such as @devesh "
+    "replacing the man in the video) wears the same clothes as their counterpart in the video with the shirt color "
+    "changed to black, explicitly describe that character wearing those same clothes with a black shirt whenever "
+    "clothed, following the exact garment states, adjustments, or undressing actions of the original person in the video."
 )
 
 CLOUD_RULES = (
@@ -74,13 +87,16 @@ CLOUD_RULES = (
     "inside a subject's details are part of that subject's look: leave them out of the shots. Plan each shot around "
     "the token's listed stand-in (timestamp, blocking, duration, framing), and never guess, describe, rename or "
     "expand what a token stands for.\n\n"
+    + MULTI_SWAP_RULES
+    + "\n\n"
     + STYLE_RULES
 )
 
 INJECT_SYSTEM = """You finish a shot list for a film scene. A planner who could not see the private parts of the user's request wrote it with placeholder tokens [[Pn]]. You are given the user's original scene description and subject details, the private details with their tokens, and the planner's shots. Make the shot list serve the user's original request in full:
 - Replace every token with its private detail, rephrased into complete, grammatical present-tense sentences in the same concrete, cinematic style as the words around it, keeping every concrete element of the detail.
 - Then enrich every shot with what the planner could not know, wherever the original request implies it: carry the private details through the scene so it stays continuous and consistent (wardrobe and body state before and after a detail happens, where hands and gaze are, what the light and lens dwell on, performance and breathing, synchronized sound). Shots before a detail set it up; shots after it reflect what changed. Subject details (including hair, facial features, chest, torso, waist, hips, and lower-body traits, whether redacted as tokens or listed in full) become natural visual mentions on @handle where the camera framing shows those parts of the body.
-- Recurring style references (`kind: "style"`, such as @style01): this style is passed across ALL scenes as a recurring reference for the character's outfit and styling. Ensure @style01 (and its defined look) still applies to the character where appropriate, and dynamically adjust it shot-by-shot as required by the scene and actions (change, enhance, shift, unfasten, partially remove, or completely remove it when the scene and actions require undressing or an undressed state, rather than freezing it unchanged when actions call for change or removal).
+- Multi-character motion & wardrobe fidelity: when multiple characters perform the scene together (such as @su replacing the woman and @devesh replacing the man in the video), refer to EVERY replacement character strictly by their @handle (never leave the replaced man or woman unnamed when a character @handle replaces them), ensure each character mirrors the exact movements, poses, blocking, and physical interactions of their counterpart in the video, and maintain each character's wardrobe instructions in every shot (for example, keeping @devesh in the exact same clothes as the original man in the video with the shirt color changed to black whenever worn, and adjusting, unfastening, or removing garments in lockstep with the scene's actions).
+- Recurring style references (`kind: "style"`, such as @style01 when present in `subjects`): this style is passed across scenes where included as a recurring reference for the assigned character's outfit and styling. Ensure it applies to that character where appropriate, and dynamically adjust it shot-by-shot as required by the scene and actions (change, enhance, shift, unfasten, partially remove, or completely remove it when the scene and actions require undressing or an undressed state, rather than freezing it unchanged when actions call for change or removal). If no `style` subject is listed in `subjects`, do not invent or mention @style01.
 - Keep the planner's structure: each shot's beat, blocking, setting, camera intent and timing stay as written. Add and adjust description; never move an event to another shot and never add events the user did not ask for.
 - Write each `action` as 2-5 sentences (about 40-100 words), refer to subjects only as @handle, and phrase everything positively. Write `sound` as one short clause of synchronized sound (or keep it empty), and rewrite `summary` so it states what the scene really shows.
 - A detail listed under `unplaced` was left out by the planner: add it to the shot where it fits best (its stand-in says where and when).
@@ -379,7 +395,10 @@ async def plan(scene: dict[str, Any], look: dict[str, Any], subjects: list[dict[
     last = attempts[-1] if attempts else {"outcome": "none", "detail": ""}
     record["warnings"].append(f"Confidential: planned fully on the local model ({last['outcome'].replace('_', ' ')}"
                               f"{': ' + last['detail'] if last['detail'] else ''}).")
-    extra = STYLE_RULES if any(s.get("kind") == "style" for s in subjects) else ""
+    extra_parts = [MULTI_SWAP_RULES]
+    if any(s.get("kind") == "style" for s in subjects):
+        extra_parts.append(STYLE_RULES)
+    extra = "\n\n".join(extra_parts)
     system, user, schema = shotlib.planner_prompt(scene, look, subjects, audio, auto_fields, context, continuous,
                                                   extra_rules=extra)
     raw = await local_json(system, user, schema, name="shot_plan", thinking=settings.thinking("planner"))

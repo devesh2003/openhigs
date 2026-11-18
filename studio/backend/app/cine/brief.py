@@ -388,12 +388,21 @@ def compile_brief(*, shots: list[dict[str, Any]], render_frames: int, lead_frame
             "",
             summary,
         ).strip()
-        lead = (
-            f"The target video is an edited version of {swap['label']}. "
-            f"The edit shows {swap_clauses}, preserving exact hair, facial identity, chest, torso, hips, "
-            f"and full lower-body features while {absent_labels} {absent_verb} not appear and any other "
-            "subject and the setting stay unchanged."
-        )
+        if len(swap_pairs) == 1:
+            lead = (
+                f"The target video is an edited version of {swap['label']}. "
+                f"The edit shows {swap_clauses}, preserving exact hair, facial identity, chest, torso, hips, "
+                f"and full lower-body features while {absent_labels} {absent_verb} not appear and any other "
+                "subject and the setting stay unchanged."
+            )
+        else:
+            lead = (
+                f"The target video is an edited version of {swap['label']}. "
+                f"The edit shows {swap_clauses}, each strictly matching their replaced counterpart's exact "
+                f"movements, poses, blocking, and timing while preserving exact hair, facial identity, chest, "
+                f"torso, hips, and full lower-body features ({absent_labels} {absent_verb} not appear) and "
+                "keeping the setting, lighting, and camera unchanged."
+            )
         summary = f"{lead} {summary}".strip() if summary else lead
     if continuation == "tail":
         summary = f"{summary} The target video opens on the exact moment the previous shot ends and continues it seamlessly.".strip()
@@ -537,12 +546,21 @@ def _refine_swap_prompt(
         for inc, fig in swap_pairs
     )
     vid_pat = re.compile(rf"^{re.escape(video_label)}\s*\(source video editing\):\s*fully_preserved\s*-\s*.*$", re.M)
-    out = vid_pat.sub(
-        f"{video_label} (source video editing): partially_preserved - the background setting, lighting, "
-        f"camera framing, camera movement, timing, and the appearance and clothes of the other subject that appears "
-        f"in {video_label} are kept unchanged while {changes}, and the replaced donor's appearance is discarded.",
-        out,
-    )
+    if len(swap_pairs) == 1:
+        vid_ret = (
+            f"{video_label} (source video editing): partially_preserved - the background setting, lighting, "
+            f"camera framing, camera movement, timing, and the appearance and clothes of the other subject that appears "
+            f"in {video_label} are kept unchanged while {changes}, and the replaced donor's appearance is discarded."
+        )
+    else:
+        vid_ret = (
+            f"{video_label} (source video editing): partially_preserved - the background setting, lighting, "
+            f"camera framing, camera movement, action choreography, and timing of {video_label} are kept unchanged "
+            f"while {changes}, each replacement strictly following their respective donor's exact movements, poses, "
+            "and garment states (with any recolored or restyled attire described in the shots) while all replaced "
+            "donors' facial and physical appearances are discarded."
+        )
+    out = vid_pat.sub(vid_ret, out)
     return out
 
 

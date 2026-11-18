@@ -220,7 +220,7 @@ class ConfidentialTest(unittest.TestCase):
         sent_user = rec["sent"][0]["user"]
         self.assertIn("Recurring style reference(s) passed across all scenes: @style01", sent_user)
         self.assertIn("change, enhance, shift, or remove", sent_user)
-        self.assertIn("passed across ALL scenes", h.sent[0]["messages"][0]["content"])
+        self.assertIn("Multi-character video replacement & wardrobe matching", h.sent[0]["messages"][0]["content"])
         self.assertEqual(h.inject_payloads[0]["subjects"][-1]["kind"], "style")
         self.assertIn("Recurring style references", confidential.INJECT_SYSTEM)
 

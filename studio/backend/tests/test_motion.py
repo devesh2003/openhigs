@@ -95,7 +95,7 @@ class BriefTest(unittest.TestCase):
         self.assertNotIn("<Subject 3> (appears in", text)
         self.assertIn("exact facial identity", text)
         self.assertIn("chest, torso, waist, hips, legs, and all lower-body features to the bottom", text)
-        self.assertIn("clothes of the other subject that appears", text)
+        self.assertIn("following their respective donor's exact movements, poses, and garment states", text)
         self.assertIn("<Video 1> (source video editing): partially_preserved", text)
         self.assertNotIn("<Video 1> (source video editing): fully_preserved", text)
         self.assertIn("[Shot 1]", text)
