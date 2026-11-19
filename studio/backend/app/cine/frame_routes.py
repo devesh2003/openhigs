@@ -8,6 +8,7 @@ from __future__ import annotations
 import base64
 import json
 import logging
+import re
 import time
 from pathlib import Path
 from typing import Any
@@ -406,14 +407,63 @@ class ReviewBody(BaseModel):
     question: str = "Does this clip work? List every problem you see or hear."
 
 
-async def _proxy(view, with_audio: bool, fps: int, dst: Path) -> Path:
-    s, e = view.keep_start / FPS, view.keep_end / FPS
+REFERENCE_SYSTEM = (
+    "You analyse a reference video (often a commercial) for a director who will recreate it shot for shot with "
+    "an AI video model. Watch the whole video and listen to its audio. Answer the director's question first, "
+    "concretely, with timestamps (seconds from the video start). Unless asked otherwise, cover: every shot in "
+    "order (framing, lens feel, camera move, action, who/what is on screen, wardrobe, setting, lighting and "
+    "colour grade); every on-screen text card or super (quote it exactly); every spoken line, voice-over or "
+    "lyric (quote it, say who speaks and the tone of voice); the music (genre, tempo, instruments, where it "
+    "builds or stops) and sound effects; the edit rhythm; and the ending (logo, packshot, tagline). Be factual "
+    "and specific; do not praise."
+)
+
+
+async def _proxy(video: Path, s: float, e: float, with_audio: bool, fps: int, dst: Path) -> Path:
     cmd = [config.FFMPEG, "-hide_banner", "-loglevel", "error", "-y", "-ss", f"{s:.3f}", "-to", f"{e:.3f}",
-           "-i", str(view.video), "-vf", f"fps={fps},scale='min(768,iw)':-2,scale=trunc(iw/2)*2:trunc(ih/2)*2",
+           "-i", str(video), "-vf", f"fps={fps},scale='min(768,iw)':-2,scale=trunc(iw/2)*2:trunc(ih/2)*2",
            "-c:v", "libx264", "-preset", "veryfast", "-crf", "26", "-pix_fmt", "yuv420p"]
     cmd += ["-c:a", "aac", "-b:a", "96k"] if with_audio else ["-an"]
     await media.run(cmd + ["-movflags", "+faststart", str(dst)], timeout=300)
     return dst
+
+
+async def _watch(video: Path, s: float, e: float, question: str, system: str, work: Path,
+                 any_language: bool = False) -> dict[str, Any]:
+    """A video model watches (and with Gemini, hears) [s, e] of a video and answers; the local fallback
+    gets a speech-to-text transcript instead of the audio."""
+    work.mkdir(parents=True, exist_ok=True)
+    question = f"{question}\n\nThe video is {e - s:.2f} s long."
+    ids = [REVIEW_MODEL] + [m["id"] for m in config.REMOTE_MODELS if m.get("video") and m["id"] != REVIEW_MODEL]
+    targets = [t for t in (settings.target(i, "analysis") for i in ids) if t and t["provider"] == "gemini"]
+    try:
+        if targets and not config.MOCK:
+            proxy = await _proxy(video, s, e, True, 12, work / "gemini.mp4")
+            parts = [{"inline_data": {"mime_type": "video/mp4", "data": base64.b64encode(proxy.read_bytes()).decode()}},
+                     {"text": question}]
+            from .evaluate import _gemini_once
+            for target in targets:
+                try:
+                    text = await _gemini_once(target, system, parts, timeout=180.0)
+                    return {"model": target["label"], "heardAudio": True, "answer": text}
+                except hosted.HostedError as err:
+                    log.warning("%s could not watch %s (%s)", target["label"], video.name, err)
+        proxy = await _proxy(video, s, e, False, 4, work / "local.mp4")
+        url = "data:video/mp4;base64," + base64.b64encode(proxy.read_bytes()).decode()
+        from .evaluate import transcribe
+        heard = await transcribe(video, s, e, any_language=any_language)
+        segs = heard.get("english") or heard.get("segments") or []
+        spoken = " / ".join(f"[{x['start']:.1f}s] {x['text']}" for x in segs) or "(no speech)"
+        text = await local_chat([{"type": "video_url", "video_url": {"url": url}}, {"type": "text", "text": (
+            f"{question}\n\nSpeech heard in the video (speech-to-text): {spoken}")}],
+            system + " You cannot hear the audio yourself; a transcript of the speech is given.", 1600, 600)
+        return {"model": config.LLM_MODEL or "local", "heardAudio": False, "transcript": heard.get("segments"),
+                "answer": text}
+    except media.MediaError as err:
+        raise HTTPException(500, f"ffmpeg: {err}")
+    finally:
+        for f in work.glob("*.mp4"):
+            f.unlink(missing_ok=True)
 
 
 @router.post("/takes/{tid}/review-video")
@@ -425,38 +475,93 @@ async def review_video(tid: str, body: ReviewBody, request: Request):
         raise HTTPException(400, str(e))
     except NotFound as e:
         raise HTTPException(404, str(e).strip("'\""))
-    work = config.WORK_DIR / f"review_{tid}"
-    work.mkdir(parents=True, exist_ok=True)
-    question = f"{body.question}\n\nThe clip is {view.kept / FPS:.2f} s long."
-    ids = [REVIEW_MODEL] + [m["id"] for m in config.REMOTE_MODELS if m.get("video") and m["id"] != REVIEW_MODEL]
-    targets = [t for t in (settings.target(i, "analysis") for i in ids) if t and t["provider"] == "gemini"]
-    try:
-        if targets and not config.MOCK:
-            proxy = await _proxy(view, True, 12, work / "gemini.mp4")
-            parts = [{"inline_data": {"mime_type": "video/mp4", "data": base64.b64encode(proxy.read_bytes()).decode()}},
-                     {"text": question}]
-            from .evaluate import _gemini_once
-            for target in targets:
-                try:
-                    text = await _gemini_once(target, REVIEW_SYSTEM, parts, timeout=120.0)
-                    return {"model": target["label"], "heardAudio": True, "answer": text}
-                except hosted.HostedError as e:
-                    log.warning("%s could not review %s (%s)", target["label"], tid, e)
-        proxy = await _proxy(view, False, 4, work / "local.mp4")
-        url = "data:video/mp4;base64," + base64.b64encode(proxy.read_bytes()).decode()
-        from .evaluate import transcribe
-        heard = await transcribe(view.video, view.keep_start / FPS, view.keep_end / FPS)
-        spoken = " / ".join(f"[{s['start']:.1f}s] {s['text']}" for s in heard.get("segments") or []) or "(no speech)"
-        text = await local_chat([{"type": "video_url", "video_url": {"url": url}}, {"type": "text", "text": (
-            f"{question}\n\nSpeech heard in the clip (speech-to-text): {spoken}")}],
-            REVIEW_SYSTEM + " You cannot hear the audio yourself; a transcript of the speech is given.", 1600, 600)
-        return {"model": config.LLM_MODEL or "local", "heardAudio": False, "transcript": heard.get("segments"),
-                "answer": text}
-    except media.MediaError as e:
-        raise HTTPException(500, f"ffmpeg: {e}")
-    finally:
-        for f in work.glob("*.mp4"):
-            f.unlink(missing_ok=True)
+    return await _watch(view.video, view.keep_start / FPS, view.keep_end / FPS, body.question, REVIEW_SYSTEM,
+                        config.WORK_DIR / f"review_{tid}")
+
+
+class AssetReviewBody(BaseModel):
+    question: str = "Break this video down so it can be recreated shot for shot."
+    start: float = 0.0
+    end: float | None = None
+
+
+def _video_window(up: dict[str, Any], start: float, end: float | None) -> tuple[float, float]:
+    if up["kind"] != "video":
+        raise HTTPException(400, f"Asset {up['id']} is not a video")
+    dur = float(up.get("duration_s") or 0)
+    s, e = max(0.0, start), min(dur, end if end is not None else dur)
+    if e - s < 0.2:
+        raise HTTPException(400, f"empty window (the video is {dur:.2f} s)")
+    return s, e
+
+
+@router.post("/assets/{uid}/review-video")
+async def review_asset(uid: str, body: AssetReviewBody):
+    """A video model watches and listens to a library video (e.g. an ad to recreate) and answers."""
+    up, path = _asset_video(uid)
+    s, e = _video_window(up, body.start, body.end)
+    return await _watch(path, s, e, body.question, REFERENCE_SYSTEM, config.WORK_DIR / f"review_{uid}",
+                        any_language=True)
+
+
+@router.get("/assets/{uid}/transcript")
+async def asset_transcript(uid: str, start: float = 0.0, end: float | None = None):
+    """What is spoken, sung or narrated in a library video (local speech-to-text, any language, with an
+    English translation when it is not English)."""
+    from .evaluate import transcribe
+    up, path = _asset_video(uid)
+    s, e = _video_window(up, start, end)
+    r = await transcribe(path, s, e, any_language=True)
+    if "error" in r:
+        raise HTTPException(503, r["error"])
+    return r
+
+
+async def scene_cuts(video: Path, threshold: float) -> list[float]:
+    """Times (s) where the picture changes shot, from ffmpeg's scene-change score."""
+    out = await media.run([config.FFMPEG, "-hide_banner", "-nostats", "-loglevel", "error", "-i", str(video), "-an",
+                           "-vf", f"select='gt(scene,{threshold})',metadata=print:file=-", "-f", "null", "-"],
+                          timeout=300)
+    return [float(m) for m in re.findall(r"pts_time:([0-9.]+)", out)]
+
+
+def shot_spans(cuts: list[float], dur: float, min_s: float) -> list[tuple[float, float]]:
+    """Shots between cuts; cuts closer than `min_s` to the previous one (flashes, fast pans) are merged."""
+    bounds = [0.0]
+    for t in sorted(cuts):
+        if min_s <= t - bounds[-1] and dur - t >= min_s:
+            bounds.append(t)
+    bounds.append(dur)
+    return list(zip(bounds[:-1], bounds[1:]))
+
+
+@router.get("/frames/assets/{uid}/shots")
+async def asset_shots(uid: str, request: Request, threshold: float = 0.3, min_s: float = 0.4):
+    """The shot list of a library video: cut times and a labelled sheet with each shot's first, middle
+    and last frame, to plan a shot-for-shot recreation."""
+    from .frames import grid, save
+
+    up, path = _asset_video(uid)
+    _, dur = _video_window(up, 0.0, None)
+    spans = shot_spans(await guarded(scene_cuts(path, max(0.05, min(0.9, threshold)))), dur, max(0.1, min_s))
+    base = out_dir(request)
+    shots, sheets, cells = [], [], []
+    per_sheet = 4
+    for i, (s, e) in enumerate(spans):
+        n = i + 1
+        shots.append({"n": n, "start": round(s, 2), "end": round(e, 2), "durationS": round(e - s, 2)})
+        for label, t in (("first", s + 0.05), ("mid", (s + e) / 2), ("last", max(s, e - 0.08))):
+            p = await _frame_at_time(path, t, base[0] / f"{uid}_shot{n}_{label}.jpg", width=640)
+            cells.append((p, f"#{n} {label} {t:.2f}s" + (f" ({e - s:.2f} s shot)" if label == "first" else "")))
+        if n % per_sheet == 0 or n == len(spans):
+            k = len(sheets) + 1
+            first = shots[-(len(cells) // 3)]["n"]
+            sheet = save(grid(cells, 3, title=f"{up.get('name') or uid}: shots {first}-{n} of {len(spans)}"),
+                         base[0] / f"{uid}_shots_{threshold:.2f}_{k}.jpg")
+            sheets.append(file(sheet, base, f"Shots {first}-{n}"))
+            cells = []
+    return {"durationS": dur, "threshold": threshold, "shots": shots, "sheets": sheets,
+            "width": up.get("width"), "height": up.get("height")}
 
 
 # ---------------------------------------------------------------- evaluation

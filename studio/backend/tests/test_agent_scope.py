@@ -88,6 +88,12 @@ class ScopeTest(unittest.TestCase):
         # without a token the UI is untouched
         self.assertEqual(self.client.post("/api/generate").status_code, 200)
 
+    def test_reference_study_routes_allowed(self):
+        for method, path in (("GET", "/api/studio/frames/assets/u_1/shots"), ("GET", "/api/studio/assets/u_1/transcript"),
+                             ("POST", "/api/studio/assets/u_1/review-video")):
+            self.assertIsNotNone(agent_scope.match(method, path), path)
+        self.assertIsNone(agent_scope.match("DELETE", "/api/studio/assets/u_1/transcript"))
+
     def test_body_reaches_route_after_gate(self):
         r = self.client.patch(f"/api/studio/scenes/{self.sid}", json={"title": "Renamed"}, headers=self.h)
         self.assertEqual(r.status_code, 200, r.text)

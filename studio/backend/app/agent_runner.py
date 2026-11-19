@@ -60,6 +60,9 @@ def first_prompt(run: dict[str, Any]) -> str:
     text = (f"Goal from the user for this project: {run['goal']}\n\n"
             "Follow AGENTS.md. Start with `overview`, look at the relevant renders yourself before judging, "
             "and iterate (fix, render drafts, wait, look, record_review) until the goal is met or you need the user.")
+    if run.get("approvals"):
+        text += (f"\n\nThe user has already approved: {', '.join(run['approvals'])}. Do not ask for these again; "
+                 "still draft first and use them where they pay off.")
     if not director_profile.model(run.get("model"))["vision"]:
         text += ("\n\nYou read text only: the frame tools return descriptions of each image from a local vision "
                  "model. Your final message of every turn must be only a JSON object with the keys status, summary, "

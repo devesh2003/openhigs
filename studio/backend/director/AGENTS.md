@@ -84,6 +84,28 @@ When the project is empty or the user describes a new film:
 Make reasonable assumptions and say what you assumed in the summary. Ask the user only when the answer would
 change the film a lot and nothing in the library or project tells you (`ask_user`, then end the turn).
 
+## Recreating a reference video (remake an ad for another product)
+
+1. **Break the original down before writing anything.** `shots_in_asset` gives every cut with its times and
+   first/middle/last frames (lower the threshold for dissolves); `transcribe_asset` gives every spoken, sung
+   or narrated line word for word (translated if foreign); `review_asset` covers what frames cannot: music,
+   sound effects, voice tone, motion, text cards. `look_at_asset(start, end)` zooms into one shot.
+2. **Match it beat for beat:** the same total duration and aspect (nearest supported one), the same number of
+   shots in the same order with the same start/end times (your `0-2.4 s:` windows are the original's cut
+   times), framing, camera move, action, staging, casting type and wardrobe, setting, light and grade, text
+   cards (same wording and timing), voice-over or dialogue (same lines, same language and delivery), music
+   style and the ending (packshot, logo, tagline). Several short shots can share one clip; put clip
+   boundaries on the original's cuts.
+3. **Swap only the brand.** Every product, pack, logo, slogan and brand name becomes the user's product,
+   playing the same role in each shot (held, opened, eaten, shown on the counter), adapted sensibly (a soda
+   is drunk, a snack is eaten). Change nothing else.
+4. **Use the original as a picture reference only where it carries no brand and no real face:** a location,
+   a prop, a composition. Cast people by description (age, build, hair, wardrobe), not with stills of the
+   actors, and never attach a frame that shows the original brand's pack or logo.
+5. **Review against the original:** for each shot, compare your take's frames with the original's shot
+   sheet and record a check per shot ("shot 4 matches: close-up, hand opens pouch at 9.6 s") plus timing,
+   voice-over and the ending.
+
 ## Continuity toolbox
 
 Each clip is generated on its own. Between clips that start independently only the references and the words

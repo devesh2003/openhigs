@@ -159,5 +159,28 @@ class StillTest(Fixture):
         self.assertEqual(r.status_code, 200, r.text)
 
 
+class ShotList(unittest.TestCase):
+    """Shot lists of reference videos (shots_in_asset): cuts from ffmpeg's scene score, short flashes merged."""
+
+    def test_spans_merge_short_shots(self):
+        from app.cine.frame_routes import shot_spans
+        self.assertEqual(shot_spans([1.0, 1.1, 2.5, 3.95], 4.0, 0.4), [(0.0, 1.0), (1.0, 2.5), (2.5, 4.0)])
+        self.assertEqual(shot_spans([], 3.0, 0.4), [(0.0, 3.0)])
+
+    def test_cuts_of_three_colour_shots(self):
+        from app.cine.frame_routes import scene_cuts, shot_spans
+        with tempfile.TemporaryDirectory() as d:
+            video = Path(d) / "three.mp4"
+            src = [a for c, t in (("red", 1.0), ("blue", 1.5), ("green", 1.0))
+                   for a in ("-f", "lavfi", "-i", f"color=c={c}:s=160x96:r=24:d={t}")]
+            subprocess.run([config.FFMPEG, "-v", "error", "-y", *src, "-filter_complex", "concat=n=3:v=1:a=0",
+                            "-pix_fmt", "yuv420p", str(video)], check=True)
+            cuts = asyncio.run(scene_cuts(video, 0.3))
+        spans = shot_spans(cuts, 3.5, 0.4)
+        self.assertEqual(len(spans), 3, cuts)
+        self.assertAlmostEqual(spans[1][0], 1.0, delta=0.05)
+        self.assertAlmostEqual(spans[2][0], 2.5, delta=0.05)
+
+
 if __name__ == "__main__":
     unittest.main()

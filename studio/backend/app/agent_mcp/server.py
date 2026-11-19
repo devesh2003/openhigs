@@ -722,6 +722,39 @@ async def look_at_asset(asset_id: str, n: int = 8, start: float = 0.0, end: floa
     return await _images([r["sheet"]]) + [meta]
 
 
+@server.tool("shots_in_asset", "The shot list of a library video (e.g. an ad to recreate): every cut with start/end "
+             "times and sheets showing each shot's first, middle and last frame. Lower `threshold` (default 0.3) "
+             "finds softer cuts and dissolves; raise it if camera moves are split into shots.",
+             obj({"asset_id": STR, "threshold": NUM, "min_s": NUM}, ("asset_id",)), readOnlyHint=True)
+async def shots_in_asset(asset_id: str, threshold: float = 0.3, min_s: float = 0.4):
+    r = await api.call("GET", f"/api/studio/frames/assets/{asset_id}/shots",
+                       params={"threshold": threshold, "min_s": min_s})
+    return await _images(r["sheets"]) + [{k: r[k] for k in ("durationS", "threshold", "shots", "width", "height")}]
+
+
+@server.tool("transcribe_asset", "Every spoken, sung or narrated line in a library video, with timestamps (local "
+             "speech-to-text, any language, plus an English translation when it is not English). Use it to get "
+             "a reference ad's voice-over, dialogue and lyrics word for word.",
+             obj({"asset_id": STR, "start": NUM, "end": NUM}, ("asset_id",)), readOnlyHint=True)
+async def transcribe_asset(asset_id: str, start: float = 0.0, end: float | None = None):
+    params: dict[str, Any] = {"start": start}
+    if end is not None:
+        params["end"] = end
+    return await api.call("GET", f"/api/studio/assets/{asset_id}/transcript", params=params)
+
+
+@server.tool("review_asset", "Have a video model watch and listen to a library video (or a window of it) and "
+             "answer a question: by default a shot-by-shot breakdown with framing, camera, action, on-screen "
+             "text, spoken lines, music and sound, and the ending. Use it for what frames cannot show (music, "
+             "sound, voice tone, motion).",
+             obj({"asset_id": STR, "question": STR, "start": NUM, "end": NUM}, ("asset_id",)), readOnlyHint=True)
+async def review_asset(asset_id: str, question: str | None = None, start: float = 0.0, end: float | None = None):
+    body: dict[str, Any] = {"start": start, "end": end}
+    if question:
+        body["question"] = question
+    return await api.call("POST", f"/api/studio/assets/{asset_id}/review-video", json=body)
+
+
 @server.tool("still_from_asset", "Make a reference image from a library video (frame at `at` seconds or position "
              "first|middle|last) or a crop of a library image; box/object crop, text check and subject attach as in "
              "grab_still. Use this to turn a reference video into a picture reference for a subject.",
