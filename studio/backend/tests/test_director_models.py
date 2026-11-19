@@ -82,14 +82,16 @@ class PrepareTest(unittest.TestCase):
                 patch.dict(director_llm._WITHHELD, clear=True), patch.object(director_llm, "_PASSED", set()), \
                 patch.object(director_llm, "_save_filter", lambda: None):
             self.assertIn(b"response.completed", turn(["GOOD"]))
-            self.assertIn(b"response.completed", turn(["GOOD", "BAD"]))   # rejected once, retried without BAD
-            self.assertEqual(len(sent), 3)
-            self.assertIn(b"GOOD", sent[2])
-            self.assertNotIn(b"BAD", sent[2])
-            self.assertIn(b"withheld: a goat", sent[2])
+            # rejected every time: resent as is RESENDS times, then sent without BAD
+            self.assertIn(b"response.completed", turn(["GOOD", "BAD"]))
+            n = 2 + director_llm.RESENDS + 1
+            self.assertEqual(len(sent), n)
+            self.assertIn(b"GOOD", sent[-1])
+            self.assertNotIn(b"BAD", sent[-1])
+            self.assertIn(b"withheld: a goat", sent[-1])
             self.assertIn(b"response.completed", turn(["GOOD", "BAD", "NEW"]))  # later turns skip BAD up front
-            self.assertEqual(len(sent), 4)
-            self.assertNotIn(b"BAD", sent[3])
+            self.assertEqual(len(sent), n + 1)
+            self.assertNotIn(b"BAD", sent[-1])
             director_llm._PASSED.clear()   # after a restart without memory: only the newest images are withheld
             director_llm._WITHHELD.clear()
             self.assertIn(b"response.completed", turn(["OLD1", "OLD2"]))

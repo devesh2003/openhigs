@@ -63,10 +63,12 @@ def _sha(url: str) -> str:
     return hashlib.sha1(url.encode()).hexdigest()
 
 
-# Azure's content filter sometimes rejects harmless frames (a man in a vest, a goat's hooves). Codex resends
-# the whole thread every turn, so one rejected image would fail every later request of the run. Images that
-# went through once are remembered; on a rejection the new ones are withheld from then on and replaced by the
-# local vision model's description.
+# Azure's image filter rejects harmless frames now and then, and not deterministically (the same contact sheet
+# passes two times in three). Codex resends every image of the thread with every request, so long runs hit it
+# often, and a rejection fails the turn. A rejected request is first resent as is; if it keeps failing, the
+# newest unproven images, then all of them, are withheld for the rest of the run and replaced by the local
+# vision model's description. Images that went through are remembered.
+RESENDS = 2
 _FILTER_FILE = config.DATA_DIR / "director_llm_filter.json"   # survives studio restarts
 
 
@@ -187,7 +189,7 @@ async def responses(request: Request):
             r = await c.post(url, json=body, headers=headers)
         return JSONResponse(r.json() if r.content else {}, status_code=r.status_code)
     client = httpx.AsyncClient(timeout=httpx.Timeout(900, read=900))
-    for attempt in range(3):
+    for attempt in range(RESENDS + 3):
         upstream_r = await client.send(client.build_request("POST", url, json=body, headers=headers), stream=True)
         head, chunks = b"", upstream_r.aiter_raw()
         if upstream_r.status_code < 400 and upstream == "azure":
@@ -201,13 +203,16 @@ async def responses(request: Request):
                         head += rest
                     break
         images = {_sha(u) for u in _image_urls(body.get("input"))}
-        if not _filtered(head) or attempt == 2:
+        if not _filtered(head) or attempt == RESENDS + 2:
             if head and not _filtered(head) and not images <= _PASSED:
                 _PASSED.update(images)
                 _save_filter()
             break
         await upstream_r.aclose()
-        new = _suspects(body["input"], wide=attempt > 0)
+        if attempt < RESENDS:
+            log.info("director model %s: content filter rejected the request; resending it", body.get("model"))
+            continue
+        new = _suspects(body["input"], wide=attempt > RESENDS)
         log.warning("director model %s: content filter rejected the request; withholding %d image(s) and retrying",
                     body.get("model"), len(new))
         for u in new:
