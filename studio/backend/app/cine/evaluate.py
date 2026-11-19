@@ -78,7 +78,7 @@ def _pct(score: float | None) -> float | None:
 async def _qwen_json(content: list[dict[str, Any]], system: str, schema: dict[str, Any], max_tokens: int = 1500) -> dict:
     if config.MOCK:
         return {}
-    body = {"model": config.LLM_MODEL, "temperature": 0.1, "max_tokens": max_tokens,
+    body = {"model": config.LLM_MODEL, "temperature": 0.0, "seed": 7, "max_tokens": max_tokens,  # repeatable scores
             "chat_template_kwargs": {"enable_thinking": False},
             "response_format": {"type": "json_schema", "json_schema": {"name": "eval", "schema": schema, "strict": True}},
             "messages": [{"role": "system", "content": system}, {"role": "user", "content": content}]}
