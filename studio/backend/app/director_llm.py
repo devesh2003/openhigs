@@ -12,9 +12,11 @@ filter rejects are withheld for the rest of the run and replaced by a local desc
 """
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import logging
+import re
 from typing import Any
 
 import httpx
@@ -129,9 +131,55 @@ def _withhold(items: Any) -> Any:
     return items
 
 
+# Azure takes at most 50 images per request and Codex resends every image of the thread, so long runs would
+# fail every turn. Past MAX_IMAGES the oldest are replaced by a note, in steps of IMAGE_STEP so the request
+# prefix (and the prompt cache) stays the same between steps.
+MAX_IMAGES, KEEP_IMAGES, IMAGE_STEP = 45, 25, 20
+OLD_IMAGE = ("[Earlier image omitted: the model accepts a limited number of images per request. Call the tool "
+             "again if you need to see it.]")
+
+
+def _cap_images(items: Any) -> Any:
+    total = len(_image_urls(items))
+    if total <= MAX_IMAGES:
+        return items
+    drop = ((total - KEEP_IMAGES) // IMAGE_STEP) * IMAGE_STEP
+    seen = 0
+
+    def walk(x: Any) -> Any:
+        nonlocal seen
+        if isinstance(x, list):
+            return [walk(i) for i in x]
+        if isinstance(x, dict):
+            if x.get("type") in ("input_image", "image_url", "image") and _image_url(x):
+                seen += 1
+                return {"type": "input_text", "text": OLD_IMAGE} if seen <= drop else x
+            return {k: walk(v) for k, v in x.items()}
+        return x
+    return walk(items)
+
+
+# Rate limits (tokens per minute) are waited out here rather than failing the turn: Codex retries only briefly.
+RATE_WAITS = 6
+_RATE = re.compile(rb'rate limit|"code":\s*"(?:429|rate_limit_exceeded|too_many_requests)"', re.I)
+
+
+def _retry_after(reason: bytes, header: str | None, waits: int) -> float:
+    m = re.search(rb"retry after (\d+) second", reason, re.I)
+    try:
+        s = float(header) if header else float(m.group(1)) if m else 10.0 * 2 ** waits
+    except ValueError:
+        s = 10.0 * 2 ** waits
+    return max(2.0, min(60.0, s))
+
+
+_FILTER_REASON = re.compile(rb'content policy|ResponsibleAIPolicyViolation|"code":\s*"content_filter"')
+
+
 def _filtered(head: bytes) -> bool:
-    return b"response.failed" in head and any(k in head for k in (b"content policy", b"content_filter",
-                                                                    b"ResponsibleAIPolicyViolation"))
+    """A failed stream whose reason is the content filter (every response carries a `content_filters` field,
+    and rate-limit or image-count failures must not count)."""
+    return b"response.failed" in head and bool(_FILTER_REASON.search(head))
 
 
 def _own_reasoning(items: list[Any], upstream: str) -> list[Any]:
@@ -182,14 +230,15 @@ async def responses(request: Request):
     upstream, body = prepare(await request.json())
     url, headers = _target(upstream)
     headers = {**headers, "Content-Type": "application/json"}
-    if _WITHHELD and "input" in body:
-        body["input"] = _withhold(body["input"])
+    if upstream == "azure" and "input" in body:
+        body["input"] = _cap_images(_withhold(body["input"]) if _WITHHELD else body["input"])
     if not body.get("stream"):
         async with httpx.AsyncClient(timeout=900) as c:
             r = await c.post(url, json=body, headers=headers)
         return JSONResponse(r.json() if r.content else {}, status_code=r.status_code)
     client = httpx.AsyncClient(timeout=httpx.Timeout(900, read=900))
-    for attempt in range(RESENDS + 3):
+    tries = waits = 0
+    while True:
         upstream_r = await client.send(client.build_request("POST", url, json=body, headers=headers), stream=True)
         head, chunks = b"", upstream_r.aiter_raw()
         if upstream_r.status_code < 400 and upstream == "azure":
@@ -202,17 +251,27 @@ async def responses(request: Request):
                     async for rest in chunks:  # the reason comes in a later event; a failed stream is short
                         head += rest
                     break
+        if upstream == "azure" and waits < RATE_WAITS and (
+                upstream_r.status_code == 429 or (b"response.failed" in head and _RATE.search(head))):
+            reason = head or await upstream_r.aread()
+            await upstream_r.aclose()
+            delay = _retry_after(reason, upstream_r.headers.get("retry-after"), waits)
+            waits += 1
+            log.info("director model %s: rate limited; waiting %.0f s (%d/%d)", body.get("model"), delay, waits, RATE_WAITS)
+            await asyncio.sleep(delay)
+            continue
         images = {_sha(u) for u in _image_urls(body.get("input"))}
-        if not _filtered(head) or attempt == RESENDS + 2:
+        if not _filtered(head) or tries == RESENDS + 2:
             if head and not _filtered(head) and not images <= _PASSED:
                 _PASSED.update(images)
                 _save_filter()
             break
         await upstream_r.aclose()
-        if attempt < RESENDS:
+        tries += 1
+        if tries <= RESENDS:
             log.info("director model %s: content filter rejected the request; resending it", body.get("model"))
             continue
-        new = _suspects(body["input"], wide=attempt > RESENDS)
+        new = _suspects(body["input"], wide=tries > RESENDS + 1)
         log.warning("director model %s: content filter rejected the request; withholding %d image(s) and retrying",
                     body.get("model"), len(new))
         for u in new:

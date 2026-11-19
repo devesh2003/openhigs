@@ -64,7 +64,7 @@ def goal(ad: dict[str, Any], dur: float) -> str:
 
 
 def budgets(dur: float) -> dict[str, float]:
-    return {"gpuMinutes": round(max(75.0, dur * 2.5)), "renders": 30, "iterations": 6}
+    return {"gpuMinutes": round(max(75.0, dur * 2.5)), "renders": 30, "iterations": 10}
 
 
 class AdQA(QA):
@@ -106,10 +106,14 @@ class AdQA(QA):
         if q.get("wantsUpload"):
             return ("I don't have other files: use the original ad in the library and the OAVA product photos, or "
                     "stills from your own renders."), None
+        stay = "Keep recreating the original ad shot for shot; do not switch to a different concept."
         opts = q.get("options") or []
         if opts:
-            return f"{opts[0]}. Use your judgement for the rest; match the original as closely as you can.", None
-        return "Use your judgement and match the original as closely as you can.", None
+            keep = [o for o in opts if re.search(r"shot.for.shot|recreat|remake|match|exact|continue|keep", o, re.I)
+                    and not re.search(r"instead|distinct|new concept|original OAVA|own concept|different", o, re.I)]
+            pick = keep[0] if keep else opts[0]
+            return f"{pick}. {stay} Use your judgement for the rest.", None
+        return f"{stay} Use your judgement and match the original as closely as you can.", None
 
     def asset(self, name: str) -> dict[str, Any]:
         found = [a for a in self.req("GET", "/api/assets", params={"kind": "video"})["assets"] if a["name"] == name]
@@ -181,6 +185,12 @@ def duration(path: Path) -> float:
     return float(out.strip() or 0)
 
 
+def shots(video: Path, dur: float) -> list[tuple[float, float]]:
+    """Shot spans; dark or low-resolution footage needs a lower cut threshold (fewer than one cut per 8 s)."""
+    spans = shot_spans(asyncio.run(scene_cuts(video, 0.3)), dur, 0.4)
+    return spans if len(spans) >= dur / 8 else shot_spans(asyncio.run(scene_cuts(video, 0.15)), dur, 0.4)
+
+
 def final_cut(qa: AdQA, pid: str, dst: Path) -> Path | None:
     """Our film: the scenes' draft cuts in order (concatenated when the agent made several scenes)."""
     bundle = qa.req("GET", f"/api/studio/projects/{pid}")
@@ -242,30 +252,30 @@ def compare(qa: AdQA, ad: dict[str, Any], asset: dict[str, Any], result: dict[st
     shutil.copy(orig_src, orig)
     ours = final_cut(qa, result["project"], out / f"{ad['id']}_oava.mp4")
     od = duration(orig)
-    spans = shot_spans(asyncio.run(scene_cuts(orig, 0.3)), od, 0.4)
+    spans = shots(orig, od)
     cmp: dict[str, Any] = {"original": orig.name, "originalS": round(od, 2), "originalShots": len(spans)}
     if not ours:
         return {**cmp, "error": "no finished cut"}
     ud = duration(ours)
-    our_spans = shot_spans(asyncio.run(scene_cuts(ours, 0.3)), ud, 0.4)
+    our_spans = shots(ours, ud)
     o_cuts, u_cuts = [s for s, _ in spans[1:]], [s for s, _ in our_spans[1:]]
     offs = [min(abs(c - u) for u in u_cuts) for c in o_cuts] if u_cuts else []
-    shots = []
+    pairs = []
     for i, (s, e) in enumerate(spans):
         t = (s + e) / 2
         fo = frame(orig, t, out / f"{ad['id']}_s{i + 1}_orig.jpg")
         fu = frame(ours, min(t, ud - 0.05), out / f"{ad['id']}_s{i + 1}_oava.jpg")
-        shots.append({"n": i + 1, "start": round(s, 2), "end": round(e, 2), "t": round(t, 2),
+        pairs.append({"n": i + 1, "start": round(s, 2), "end": round(e, 2), "t": round(t, 2),
                       "orig": fo.name, "ours": fu.name, "rating": rate_pair(fo, fu)})
-        qa.log({"id": ad["id"]}, f"shot {i + 1}/{len(spans)} score {shots[-1]['rating'].get('score')}")
-    scores = [x["rating"]["score"] for x in shots if x["rating"].get("score") is not None]
+        qa.log({"id": ad["id"]}, f"shot {i + 1}/{len(spans)} score {pairs[-1]['rating'].get('score')}")
+    scores = [x["rating"]["score"] for x in pairs if x["rating"].get("score") is not None]
     speech_o = asyncio.run(transcribe(orig, 0, od, any_language=True))
     speech_u = asyncio.run(transcribe(ours, 0, ud, any_language=True))
     return {**cmp, "ours": ours.name, "oursS": round(ud, 2), "oursShots": len(our_spans),
             "cutOffsetS": round(sum(offs) / len(offs), 2) if offs else None,
             "cutsWithinHalfS": round(sum(o <= 0.5 for o in offs) / len(offs), 2) if offs else None,
             "replication": round(10 * sum(scores) / len(scores), 1) if scores else None,
-            "shots": shots, "speechOriginal": speech_o, "speechOurs": speech_u}
+            "shots": pairs, "speechOriginal": speech_o, "speechOurs": speech_u}
 
 
 # ---------------------------------------------------------------- report

@@ -32,7 +32,7 @@ MCP_ENV = ("STUDIO_URL", "STUDIO_AGENT_TOKEN", "STUDIO_PROJECT_ID", "STUDIO_RUN_
 PROVIDER = "studio_llm"
 MODELS: tuple[dict, ...] = (
     {"id": "gpt-6.1-sol", "label": "GPT-6.1 Sol", "upstream": "azure", "vision": True,
-     "context": 272000, "compact": 220000, "effort": "medium", "note": "Azure; sees frames"},
+     "context": 272000, "compact": 150000, "effort": "medium", "note": "Azure; sees frames"},
     {"id": "Kimi-K3.1-Pro", "label": "Kimi K3.1 Pro", "upstream": "azure_compat", "vision": False,
      "context": 200000, "compact": 160000, "effort": None, "note": "Azure; frames described by local Qwen VL"},
     {"id": "DeepSeek-V4.1-Flash-1017", "label": "DeepSeek V4.1 Flash", "upstream": "azure_compat", "vision": False,
@@ -84,7 +84,7 @@ model = {_q(model)}
 model_provider = {_q(provider)}
 model_catalog_json = {_q(home / "director-models.json")}
 model_context_window = {65536 if local else 272000}
-model_auto_compact_token_limit = {52000 if local else 220000}
+model_auto_compact_token_limit = {52000 if local else 150000}
 sandbox_mode = "read-only"
 approval_policy = "never"
 web_search = "disabled"

@@ -100,6 +100,56 @@ class PrepareTest(unittest.TestCase):
             self.assertEqual(director_llm._suspects([{"x": [{"type": "input_image", "image_url": "data:,OLD1"}]}, body], False),
                              ["data:image/jpeg;base64,BAD"])
 
+    def test_rate_limit_is_waited_out(self):
+        import httpx
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+        calls, waits = [], []
+
+        def upstream(request):
+            calls.append(1)
+            data = (b'event: response.created\ndata: {"content_filters": null}\n\nevent: response.failed\ndata: {}\n\n'
+                    b'event: error\ndata: {"message": "exceeded token rate limit. Please retry after 7 seconds."}\n\n'
+                    if len(calls) < 3 else b"event: response.output_item.added\ndata: {}\n\nevent: response.completed\ndata: {}\n\n")
+
+            async def stream():
+                for part in data.split(b"\n\n"):
+                    yield part + b"\n\n"
+            return httpx.Response(200, content=stream(), headers={"content-type": "text/event-stream"})
+
+        async def sleep(s):
+            waits.append(s)
+        real = httpx.AsyncClient
+        app = FastAPI()
+        app.include_router(director_llm.router)
+        with patch.object(director_llm, "_local", lambda r: None), patch.object(director_llm.asyncio, "sleep", sleep), \
+                patch.object(director_llm.httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(upstream), **kw)), \
+                patch.object(director_llm, "_save_filter", lambda: None):
+            out = TestClient(app).post("/api/director-llm/v1/responses", json={
+                "model": "gpt-6.1-sol", "stream": True, "input": [{"role": "user", "content": "hi"}]}).content
+        self.assertIn(b"response.completed", out)
+        self.assertEqual(waits, [7.0, 7.0])
+
+    def test_only_filter_failures_count_as_filtered(self):
+        created = b'event: response.created\ndata: {"response": {"content_filters": null, "error": null}}\n\n'
+        failed = b'event: response.failed\ndata: {}\n\nevent: error\ndata: {"message": "%s"}\n\n'
+        self.assertTrue(director_llm._filtered(created + failed % b"Image processing blocked due to content policy violation."))
+        self.assertFalse(director_llm._filtered(created + failed % b"Exceeded maximum number of images (50) allowed in the request."))
+        self.assertFalse(director_llm._filtered(created + failed % b"exceeded token rate limit"))
+
+    def test_old_images_dropped_in_steps_under_the_limit(self):
+        def thread(n):
+            return [{"type": "function_call_output", "call_id": f"c{i}",
+                     "output": [{"type": "input_image", "image_url": f"data:image/jpeg;base64,{i}"}]} for i in range(n)]
+        self.assertEqual(director_llm._cap_images(thread(45)), thread(45))
+        for n, kept in ((46, 26), (60, 40), (65, 25)):
+            urls = director_llm._image_urls(director_llm._cap_images(thread(n)))
+            self.assertEqual(len(urls), kept, n)
+            self.assertEqual(urls[-1], f"data:image/jpeg;base64,{n - 1}")
+        # between steps the omitted prefix does not change
+        a, b = director_llm._cap_images(thread(50)), director_llm._cap_images(thread(55))
+        self.assertEqual(a, b[:50])
+
     def test_local_model_goes_to_vllm(self):
         up, _ = director_llm.prepare(self.body(director_profile.LOCAL_MODEL))
         self.assertEqual(up, "local")
