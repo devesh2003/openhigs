@@ -529,55 +529,66 @@ class JobManager:
     # worker
     async def _work_loop(self) -> None:
         while True:
-            while not self.queue:
-                self._wake.clear()
-                await self._wake.wait()
-            if not config.MOCK and await self.comfy.system_stats(timeout=3.0) is None:
-                head = self.jobs.get(self.queue[0])
-                if head and head.stage != "Waiting for ComfyUI":
-                    log.warning("ComfyUI unreachable; holding %d queued job(s)", len(self.queue))
-                    self.update(head, stage="Waiting for ComfyUI")
-                self._wake.clear()
-                try:
-                    await asyncio.wait_for(self._wake.wait(), 5.0)
-                except asyncio.TimeoutError:
-                    pass
-                continue
-            jid = self.ordered_queue()[0]
-            head = self.jobs.get(jid)
-            if head and config.YIELD_TO_URL and self.priority(head) >= 1 and await self._other_studio_busy():
-                if head.stage != "Waiting for the main studio's queue":
-                    self.update(head, stage="Waiting for the main studio's queue")
-                self._wake.clear()
-                try:
-                    await asyncio.wait_for(self._wake.wait(), 10.0)
-                except asyncio.TimeoutError:
-                    pass
-                continue
-            self.queue.remove(jid)
-            job = self.jobs.get(jid)
-            if not job or job.status != "queued":
-                continue
-            if (job.extra or {}).get("checkpoint"):
-                self.loaded_checkpoint = job.extra["checkpoint"]
-            self.current = jid
-            self.update(job, status="running", started_at=time.time(), stage="Starting", progress=0.0)
-            self._notify_queued()
-            log.info("starting %s job %s", job.kind, job.id)
-            task = asyncio.create_task(self._run(job), name=f"job-{job.id}")
-            self.current_task = task
             try:
-                await asyncio.wait({task})
+                while not self.queue:
+                    self._wake.clear()
+                    await self._wake.wait()
+                if not config.MOCK and await self.comfy.system_stats(timeout=3.0) is None:
+                    head = self.jobs.get(self.queue[0]) if self.queue else None
+                    if head and head.stage != "Waiting for ComfyUI":
+                        log.warning("ComfyUI unreachable; holding %d queued job(s)", len(self.queue))
+                        self.update(head, stage="Waiting for ComfyUI")
+                    self._wake.clear()
+                    try:
+                        await asyncio.wait_for(self._wake.wait(), 5.0)
+                    except asyncio.TimeoutError:
+                        pass
+                    continue
+                ordered = self.ordered_queue()
+                if not ordered:
+                    continue
+                jid = ordered[0]
+                head = self.jobs.get(jid)
+                if head and config.YIELD_TO_URL and self.priority(head) >= 1 and await self._other_studio_busy():
+                    if head.stage != "Waiting for the main studio's queue":
+                        self.update(head, stage="Waiting for the main studio's queue")
+                    self._wake.clear()
+                    try:
+                        await asyncio.wait_for(self._wake.wait(), 10.0)
+                    except asyncio.TimeoutError:
+                        pass
+                    continue
+                if jid not in self.queue:
+                    continue
+                self.queue.remove(jid)
+                job = self.jobs.get(jid)
+                if not job or job.status != "queued":
+                    continue
+                if (job.extra or {}).get("checkpoint"):
+                    self.loaded_checkpoint = job.extra["checkpoint"]
+                self.current = jid
+                self.update(job, status="running", started_at=time.time(), stage="Starting", progress=0.0)
+                self._notify_queued()
+                log.info("starting %s job %s", job.kind, job.id)
+                task = asyncio.create_task(self._run(job), name=f"job-{job.id}")
+                self.current_task = task
+                try:
+                    await asyncio.wait({task})
+                except asyncio.CancelledError:
+                    task.cancel()
+                    await asyncio.wait({task}, timeout=10)
+                    raise
+                finally:
+                    self.current = None
+                    self.current_task = None
+                self._finish(job, task)
+                self._notify_queued()
+                self._notify_listeners(job)
             except asyncio.CancelledError:
-                task.cancel()
-                await asyncio.wait({task}, timeout=10)
                 raise
-            finally:
-                self.current = None
-                self.current_task = None
-            self._finish(job, task)
-            self._notify_queued()
-            self._notify_listeners(job)
+            except Exception:
+                log.exception("job worker loop error; continuing")
+                await asyncio.sleep(1.0)
 
     async def _other_studio_busy(self) -> bool:
         """Counts only: whether the other studio has any queued or running job (incl. upscales)."""
