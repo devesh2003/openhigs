@@ -127,6 +127,21 @@ class StitchMediaTest(unittest.TestCase):
         # the prequel's B (a[10, 40)) starts at output frame 110
         self.assertAligned(dst, 115, self.a, 15)
 
+    def test_chained_crossfades_keep_every_frame(self):
+        # several clips that each continue the previous one (clip.join "continue" / continuous mode):
+        # xfade timestamps must not drift by a frame per join
+        long = self.out("long.mp4")
+        if not long.exists():
+            make_clip(long, "testsrc2", "160x90", 260, 440)
+        dst = self.out("xfades.mp4")
+        # the keep windows of the commercial scene whose stitch came out one frame short
+        segments = [{"path": long, "keep_start": 0, "keep_end": 228, "join": "start"}]
+        segments += [{"path": long, "keep_start": 39, "keep_end": e, "join": "crossfade"} for e in (243, 255, 231)]
+        out = asyncio.run(stitch_media.stitch(segments, dst))
+        total = 228 + sum(e - 39 for e in (243, 255, 231))
+        self.assertEqual(out["frames"], total)
+        self.assertEqual(probe(dst)["frames"], total)
+
     def test_crossfade_and_prequel_of_one_shot_are_seamless(self):
         """Splitting one continuous shot and re-joining it reproduces the shot frame for frame."""
         for join in ("crossfade", "prequel"):

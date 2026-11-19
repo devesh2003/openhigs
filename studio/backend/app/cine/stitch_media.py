@@ -31,6 +31,7 @@ def _t(frames: float) -> str:
     return f"{frames / FPS:.6f}"
 
 
+
 def _s(seconds: float) -> str:
     return f"{seconds:.6f}"
 
@@ -156,7 +157,9 @@ async def stitch(segments: list[dict], dst: Path, crossfade_frames: int = 5,
             added = kept
         else:
             offset = length - x
-            parts.append(f"[{vr}][v{i}]xfade=transition=fade:duration={_t(x)}:offset={_t(offset)}[{vo}]")
+            # xfade leaves fractional timestamps; re-timing to whole frames keeps the next xfade's offset exact
+            parts.append(f"[{vr}][v{i}]xfade=transition=fade:duration={_t(x)}:offset={_t(offset)},"
+                         f"settb=1/{FPS},setpts=N/({FPS}*TB)[{vo}]")
             # crossfade: B' = X + kept; prequel: B = kept, the X overlap already sits in A's tail
             added = kept if seg["join"] == "crossfade" else kept - x
         if d:
