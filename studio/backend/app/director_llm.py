@@ -7,10 +7,12 @@ model between turns (e.g. when one is rate limited). Per model the request is se
                 and without image parts (they read text only; frames reach them as descriptions)
   local         the local Qwen on vLLM
 Reasoning items another model wrote earlier in the thread are dropped from the history: a model can
-only read back its own (encrypted) reasoning. Answers stream back unchanged.
+only read back its own (encrypted) reasoning. Answers stream back unchanged. Images the hosted content
+filter rejects are withheld for the rest of the run and replaced by a local description.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 from typing import Any
@@ -39,6 +41,65 @@ def _strip_images(items: Any) -> Any:
             return {"type": "input_text", "text": "[image omitted: this model reads text only]"}
         return {k: _strip_images(v) for k, v in items.items()}
     return items
+
+
+def _image_url(item: dict[str, Any]) -> str | None:
+    url = item.get("image_url")
+    url = url.get("url") if isinstance(url, dict) else url
+    return url if isinstance(url, str) else None
+
+
+def _image_urls(items: Any) -> list[str]:
+    if isinstance(items, list):
+        return [u for i in items for u in _image_urls(i)]
+    if isinstance(items, dict):
+        if items.get("type") in ("input_image", "image_url", "image"):
+            return [u] if (u := _image_url(items)) else []
+        return [u for v in items.values() for u in _image_urls(v)]
+    return []
+
+
+def _sha(url: str) -> str:
+    return hashlib.sha1(url.encode()).hexdigest()
+
+
+# Azure's content filter sometimes rejects harmless frames (a man in a vest, a goat's hooves). Codex resends
+# the whole thread every turn, so one rejected image would fail every later request of the run. Images that
+# went through once are remembered; on a rejection the new ones are withheld from then on and replaced by the
+# local vision model's description.
+_PASSED: set[str] = set()
+_WITHHELD: dict[str, str] = {}   # image sha -> replacement text
+
+
+async def _describe(url: str) -> str:
+    from .cine.frame_routes import local_chat
+    try:
+        text = await local_chat([{"type": "image_url", "image_url": {"url": url}},
+                                 {"type": "text", "text": "Describe this image for a film director: layout, people, "
+                                  "action, setting, light, any text or labels, exactly as seen."}],
+                                "You describe images precisely and briefly.", 700, 120)
+    except Exception as e:  # the placeholder still says why the image is missing
+        text = f"(no description: {e})"
+    return ("[Image withheld: the hosted model's content filter rejected it (usually a false positive). "
+            f"Local vision model's description: {text.strip()}]")
+
+
+def _withhold(items: Any) -> Any:
+    if isinstance(items, list):
+        return [_withhold(i) for i in items]
+    if isinstance(items, dict):
+        if items.get("type") in ("input_image", "image_url", "image"):
+            u = _image_url(items)
+            if u and _sha(u) in _WITHHELD:
+                return {"type": "input_text", "text": _WITHHELD[_sha(u)]}
+            return items
+        return {k: _withhold(v) for k, v in items.items()}
+    return items
+
+
+def _filtered(head: bytes) -> bool:
+    return b"response.failed" in head and any(k in head for k in (b"content policy", b"content_filter",
+                                                                    b"ResponsibleAIPolicyViolation"))
 
 
 def _own_reasoning(items: list[Any], upstream: str) -> list[Any]:
@@ -89,12 +150,34 @@ async def responses(request: Request):
     upstream, body = prepare(await request.json())
     url, headers = _target(upstream)
     headers = {**headers, "Content-Type": "application/json"}
+    if _WITHHELD and "input" in body:
+        body["input"] = _withhold(body["input"])
     if not body.get("stream"):
         async with httpx.AsyncClient(timeout=900) as c:
             r = await c.post(url, json=body, headers=headers)
         return JSONResponse(r.json() if r.content else {}, status_code=r.status_code)
     client = httpx.AsyncClient(timeout=httpx.Timeout(900, read=900))
-    upstream_r = await client.send(client.build_request("POST", url, json=body, headers=headers), stream=True)
+    for attempt in range(3):
+        upstream_r = await client.send(client.build_request("POST", url, json=body, headers=headers), stream=True)
+        head, chunks = b"", upstream_r.aiter_raw()
+        if upstream_r.status_code < 400 and upstream == "azure":
+            # A rejection arrives as response.failed before any output; look at the head of the stream first.
+            async for chunk in chunks:
+                head += chunk
+                if b"response.output_item.added" in head or b"response.failed" in head or b"event: error" in head:
+                    break
+        images = [_sha(u) for u in _image_urls(body.get("input"))]
+        if not _filtered(head) or attempt == 2:
+            if head and not _filtered(head):
+                _PASSED.update(images)
+            break
+        await upstream_r.aclose()
+        new = [u for u in _image_urls(body["input"]) if _sha(u) not in _PASSED] or _image_urls(body["input"])
+        log.warning("director model %s: content filter rejected the request; withholding %d image(s) and retrying",
+                    body.get("model"), len(new))
+        for u in new:
+            _WITHHELD[_sha(u)] = await _describe(u)
+        body["input"] = _withhold(body["input"])
     if upstream_r.status_code >= 400:
         text = await upstream_r.aread()
         await upstream_r.aclose()
@@ -108,7 +191,9 @@ async def responses(request: Request):
 
     async def relay():
         try:
-            async for chunk in upstream_r.aiter_raw():
+            if head:
+                yield head
+            async for chunk in chunks:
                 yield chunk
         finally:
             await upstream_r.aclose()

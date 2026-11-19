@@ -45,6 +45,51 @@ class PrepareTest(unittest.TestCase):
         self.assertFalse([i for i in out["input"] if i["type"] == "reasoning"])
         self.assertEqual(out["input"][0]["content"][1]["type"], "input_text")
 
+    def test_content_filter_rejection_withholds_new_images(self):
+        import httpx
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+        ok = (b"event: response.created\ndata: {}\n\nevent: response.output_item.added\ndata: {}\n\n"
+              b"event: response.completed\ndata: {}\n\n")
+        bad = (b"event: response.created\ndata: {}\n\nevent: response.failed\ndata: {\"error\": "
+               b"{\"message\": \"Image processing blocked due to content policy violation.\"}}\n\n")
+        sent = []
+
+        def upstream(request):
+            sent.append(request.content)
+            data = bad if b"BAD" in request.content else ok
+
+            async def stream():
+                for part in data.split(b"\n\n"):
+                    yield part + b"\n\n"
+            return httpx.Response(200, content=stream(), headers={"content-type": "text/event-stream"})
+
+        real = httpx.AsyncClient
+        app = FastAPI()
+        app.include_router(director_llm.router)
+
+        async def describe(url):
+            return "[withheld: a goat]"
+
+        def turn(images):
+            content = [{"type": "input_text", "text": "look"}] + [
+                {"type": "input_image", "image_url": f"data:image/jpeg;base64,{i}"} for i in images]
+            body = {"model": "gpt-6.1-sol", "stream": True, "input": [{"role": "user", "content": content}]}
+            return TestClient(app).post("/api/director-llm/v1/responses", json=body).content
+
+        with patch.object(director_llm, "_local", lambda r: None), patch.object(director_llm, "_describe", describe), \
+                patch.object(director_llm.httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(upstream), **kw)), \
+                patch.dict(director_llm._WITHHELD, clear=True), patch.object(director_llm, "_PASSED", set()):
+            self.assertIn(b"response.completed", turn(["GOOD"]))
+            self.assertIn(b"response.completed", turn(["GOOD", "BAD"]))   # rejected once, retried without BAD
+            self.assertEqual(len(sent), 3)
+            self.assertIn(b"GOOD", sent[2])
+            self.assertNotIn(b"BAD", sent[2])
+            self.assertIn(b"withheld: a goat", sent[2])
+            self.assertIn(b"response.completed", turn(["GOOD", "BAD", "NEW"]))  # later turns skip BAD up front
+            self.assertEqual(len(sent), 4)
+            self.assertNotIn(b"BAD", sent[3])
+
     def test_local_model_goes_to_vllm(self):
         up, _ = director_llm.prepare(self.body(director_profile.LOCAL_MODEL))
         self.assertEqual(up, "local")
