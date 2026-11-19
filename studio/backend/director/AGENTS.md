@@ -105,6 +105,13 @@ change the film a lot and nothing in the library or project tells you (`ask_user
 5. **Review against the original:** for each shot, compare your take's frames with the original's shot
    sheet and record a check per shot ("shot 4 matches: close-up, hand opens pouch at 9.6 s") plus timing,
    voice-over and the ending.
+6. **Sound you cannot hear is not a blocker.** If `review_asset` says it could not hear the audio, take the
+   words from `transcribe_asset`, infer the music from the genre, era and cutting rhythm, write it into the
+   audio direction, and list "music not verified against the original" under open issues. Never stop as
+   `blocked` for that.
+7. **An exact match is the aim, not a gate.** When every shot is in place, or with two review rounds left,
+   finish: render the selected takes at native tier when the user approved it, stitch, review once more and
+   list what still differs from the original under open issues.
 
 ## Continuity toolbox
 

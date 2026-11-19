@@ -308,9 +308,9 @@ def report(results: list[dict[str, Any]], out: Path) -> Path:
              f"<p class='goal'><b>Brief given to the Director:</b> {html.escape(r['scenario']['goal'])}</p>"]
         if c.get("ours"):
             p.append(f"<div class='pair'><figure><figcaption>Original ({c['originalS']} s, {c['originalShots']} shots)"
-                     f"</figcaption><video id='{ad['id']}_a' controls preload='metadata' src='media/{c['original']}'></video></figure>"
+                     f"</figcaption><video id='{ad['id']}_a' controls preload='metadata' src='media/{c['original']}#t=1'></video></figure>"
                      f"<figure><figcaption>Ours, OAVA ({c['oursS']} s, {c['oursShots']} shots)</figcaption>"
-                     f"<video id='{ad['id']}_b' controls preload='metadata' src='media/{c['ours']}'></video></figure></div>"
+                     f"<video id='{ad['id']}_b' controls preload='metadata' src='media/{c['ours']}#t=1'></video></figure></div>"
                      f"<p><button onclick=\"both('{ad['id']}')\">&#9654; Play both in sync</button> "
                      f"<button onclick=\"stop('{ad['id']}')\">&#9632; Stop</button> &middot; replication <b>{c.get('replication')}</b>/100 "
                      f"&middot; cuts within 0.5 s of the original: {c.get('cutsWithinHalfS')} (mean offset {c.get('cutOffsetS')} s) "

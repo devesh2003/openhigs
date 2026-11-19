@@ -5,6 +5,7 @@ Under a Director run the files land in that run's folder (and are served from it
 outputs/frames for the UI."""
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 import logging
@@ -442,12 +443,15 @@ async def _watch(video: Path, s: float, e: float, question: str, system: str, wo
             parts = [{"inline_data": {"mime_type": "video/mp4", "data": base64.b64encode(proxy.read_bytes()).decode()}},
                      {"text": question}]
             from .evaluate import _gemini_once
-            for target in targets:
-                try:
-                    text = await _gemini_once(target, system, parts, timeout=180.0)
-                    return {"model": target["label"], "heardAudio": True, "answer": text}
-                except hosted.HostedError as err:
-                    log.warning("%s could not watch %s (%s)", target["label"], video.name, err)
+            for attempt in range(2):  # Gemini answers 503 under load for minutes at a time; one more pass later
+                for target in targets:
+                    try:
+                        text = await _gemini_once(target, system, parts, timeout=180.0)
+                        return {"model": target["label"], "heardAudio": True, "answer": text}
+                    except hosted.HostedError as err:
+                        log.warning("%s could not watch %s (%s)", target["label"], video.name, err)
+                if attempt == 0:
+                    await asyncio.sleep(20)
         proxy = await _proxy(video, s, e, False, 4, work / "local.mp4")
         url = "data:video/mp4;base64," + base64.b64encode(proxy.read_bytes()).decode()
         from .evaluate import transcribe
