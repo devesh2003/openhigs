@@ -19,7 +19,7 @@ from fastapi.staticfiles import StaticFiles
 from PIL import Image
 from pydantic import BaseModel, Field
 
-from . import agent_runner, agent_scope, config, confidential_brief, hosted, loras, media, settings
+from . import agent_runner, agent_scope, config, director_llm, confidential_brief, hosted, loras, media, settings
 from .comfy import ComfyClient
 from .db import Database
 from . import analysis
@@ -711,6 +711,7 @@ async def delete(job_id: str):
 app.include_router(cine_routes.router)
 app.include_router(frame_routes.router)
 app.include_router(agent_runner.router)
+app.include_router(director_llm.router)
 
 
 # ---------------------------------------------------------------- websocket

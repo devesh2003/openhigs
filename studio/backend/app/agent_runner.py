@@ -36,10 +36,35 @@ EVENT_TAIL = 400
 SAVED_AT = re.compile(r"\(saved at ([^)]+)\)")
 
 
+def parse_final(text: str, run: dict[str, Any]) -> dict[str, Any] | None:
+    """The turn's final answer: the schema JSON, a JSON object inside the text (models that ignore the
+    output schema), or the plain text as the summary (resolved if the last review passed)."""
+    text = (text or "").strip()
+    if not text:
+        return None
+    for candidate in (text, *re.findall(r"\{.*\}", text, re.S)):
+        try:
+            data = json.loads(candidate)
+        except ValueError:
+            continue
+        if isinstance(data, dict) and data.get("status") and "summary" in data:
+            return data
+    reviews = run.get("reviews") or []
+    passed = bool(reviews) and bool(reviews[-1].get("passed"))
+    return {"status": "resolved" if passed else "needs_user", "summary": text[:4000], "changes": [],
+            "open_issues": [] if passed else ["The model did not return its structured result; read its summary."],
+            "question": ""}
+
+
 def first_prompt(run: dict[str, Any]) -> str:
-    return (f"Goal from the user for this project: {run['goal']}\n\n"
+    text = (f"Goal from the user for this project: {run['goal']}\n\n"
             "Follow AGENTS.md. Start with `overview`, look at the relevant renders yourself before judging, "
             "and iterate (fix, render drafts, wait, look, record_review) until the goal is met or you need the user.")
+    if not director_profile.model(run.get("model"))["vision"]:
+        text += ("\n\nYou read text only: the frame tools return descriptions of each image from a local vision "
+                 "model. Your final message of every turn must be only a JSON object with the keys status, summary, "
+                 "changes, open_issues and question (see AGENTS.md, Finishing).")
+    return text
 
 
 class Runner:
@@ -105,14 +130,16 @@ class Runner:
         keep = {k: os.environ[k] for k in ("PATH", "HOME", "LANG", "LC_ALL", "TERM", "CODEX_HOME") if k in os.environ}
         return {**keep, "STUDIO_URL": f"http://127.0.0.1:{config.STUDIO_PORT}", "STUDIO_AGENT_TOKEN": token,
                 "STUDIO_PROJECT_ID": run["project_id"], "STUDIO_RUN_DIR": str(agent_scope.run_dir(run)),
-                "STUDIO_DATA_DIR": str(config.DATA_DIR), "STUDIO_ENV_FILE": str(config.ENV_FILE)}
+                "STUDIO_DATA_DIR": str(config.DATA_DIR), "STUDIO_ENV_FILE": str(config.ENV_FILE),
+                "STUDIO_DIRECTOR_VISION": "1" if director_profile.model(run.get("model"))["vision"] else "0"}
 
     def command(self, run: dict[str, Any], prompt: str, resume: bool) -> list[str]:
         cmd = ["codex", "exec", "-p", director_profile.PROFILE, "--json", "--skip-git-repo-check",
                "-C", str(self.workspace(run["project_id"])), "--output-schema", str(SCHEMA),
                "-o", str(agent_scope.run_dir(run) / "final.json")]
-        if run.get("model"):
-            cmd += ["-m", run["model"]]
+        provider = run.get("provider") or "studio_azure"  # runs from before the shared provider stay on theirs
+        cmd += director_profile.model_overrides(run.get("model"), provider)
+        cmd += ["-c", f'model_providers.studio_llm.base_url="http://127.0.0.1:{config.STUDIO_PORT}/api/director-llm/v1"']
         return cmd + (["resume", run["threadId"], prompt] if resume else [prompt])
 
     # ------------------------------------------------------------ lifecycle
@@ -126,9 +153,14 @@ class Runner:
         self.svc.store.project(pid)
         if self.active(pid):
             raise HTTPException(409, "A Director run is already working on this project; stop it or answer it first.")
+        try:
+            model = director_profile.model(model)["id"]
+        except ValueError as e:
+            raise HTTPException(400, str(e))
         director_profile.install()
         run, token = self.runs.create(pid, goal.strip(), budgets)
-        run.update(watch=watch, approvals=list(approvals or []), model=model, everyMinutes=every_minutes)
+        run.update(watch=watch, approvals=list(approvals or []), model=model, everyMinutes=every_minutes,
+                   provider=director_profile.PROVIDER)
         self.runs.save(run)
         self._tokens[run["id"]] = token
         self.write_project_md(run)
@@ -194,11 +226,15 @@ class Runner:
             return
         final = agent_scope.run_dir(run) / "final.json"
         try:
-            result = json.loads(final.read_text())
-        except (OSError, ValueError):
+            result = parse_final(final.read_text(), run)
+        except OSError:
             result = None
         if result is None:
             msg = " | ".join(stderr_tail[-5:]) or f"codex exited with code {code}"
+            if re.search(r"rate limit|429|too many requests", msg, re.I):
+                label = director_profile.model(run.get("model"))["label"]
+                msg = (f"{label} is rate limited. Pick another model and send a message to continue where it "
+                       f"left off. ({msg[:300]})")
             self.runs.update(rid, status="error", result={"status": "error", "summary": msg[:1000]})
             self.emit(run, {"kind": "error", "text": msg[:1000]})
             return
@@ -212,12 +248,27 @@ class Runner:
         self.runs.save(run)
         self.emit(run, {"kind": "result", "status": status, "result": result, "question": run.get("question")})
 
-    async def answer(self, rid: str, answer: str, approve: bool | None) -> dict[str, Any]:
+    def _switch_model(self, run: dict[str, Any], model: str | None) -> None:
+        """A later turn may run on another model (e.g. when the current one is rate limited)."""
+        if not model or model == (run.get("model") or director_profile.DEFAULT_MODEL):
+            return
+        try:
+            spec = director_profile.model(model)
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+        if (run.get("provider") or "studio_azure") != director_profile.PROVIDER:
+            raise HTTPException(400, "This run started before model switching existed; start a new goal to use "
+                                     "another model.")
+        run["model"] = spec["id"]
+        self.emit(run, {"kind": "note", "text": f"Model switched to {spec['label']} for the next turns."})
+
+    async def answer(self, rid: str, answer: str, approve: bool | None, model: str | None = None) -> dict[str, Any]:
         run = self._get(rid)
         if run["status"] in ACTIVE:
             raise HTTPException(409, "The run is still working.")
         if not run.get("threadId"):
             raise HTTPException(400, "This run has no Codex session to resume.")
+        self._switch_model(run, model)
         q = run.get("question") or {}
         note = ""
         if q.get("confirm") and approve is not None:
@@ -231,12 +282,14 @@ class Runner:
         await self._spawn(run, prompt, resume=True)
         return self.public(self.runs.get(rid))
 
-    async def message(self, rid: str, text: str) -> dict[str, Any]:
+    async def message(self, rid: str, text: str, model: str | None = None) -> dict[str, Any]:
         run = self._get(rid)
         if run["status"] in ACTIVE:
             raise HTTPException(409, "The run is still working; stop it first or wait.")
         if not run.get("threadId"):
             raise HTTPException(400, "This run has no Codex session to resume.")
+        self._switch_model(run, model)
+        self.runs.save(run)
         await self._spawn(run, f"New instruction from the user: {text.strip()}", resume=True)
         return self.public(self.runs.get(rid))
 
@@ -409,10 +462,12 @@ class StartBody(BaseModel):
 class AnswerBody(BaseModel):
     answer: str = ""
     approve: bool | None = None
+    model: str | None = None
 
 
 class MessageBody(BaseModel):
     text: str = Field(min_length=1, max_length=8000)
+    model: str | None = None
 
 
 class BudgetBody(BaseModel):
@@ -423,6 +478,12 @@ class BudgetBody(BaseModel):
 
 class ApproveBody(BaseModel):
     keys: list[str]
+
+
+@router.get("/director/models")
+async def director_models(request: Request):
+    local_only(request)
+    return {"models": director_profile.available_models()}
 
 
 @router.get("/projects/{pid}/director/runs")
@@ -451,13 +512,13 @@ async def get_run(rid: str, request: Request, after: int = 0):
 @router.post("/director/runs/{rid}/answer")
 async def answer_run(rid: str, body: AnswerBody, request: Request):
     local_only(request)
-    return await runner().answer(rid, body.answer, body.approve)
+    return await runner().answer(rid, body.answer, body.approve, body.model)
 
 
 @router.post("/director/runs/{rid}/message")
 async def message_run(rid: str, body: MessageBody, request: Request):
     local_only(request)
-    return await runner().message(rid, body.text)
+    return await runner().message(rid, body.text, body.model)
 
 
 @router.post("/director/runs/{rid}/stop")
@@ -503,7 +564,8 @@ async def terminal_token(pid: str, body: StartBody, request: Request):
     rn.svc.store.project(pid)
     director_profile.install()
     run, token = rn.runs.create(pid, body.goal, body.budgets)
-    run.update(status="running", approvals=list(body.approvals))
+    run.update(status="running", approvals=list(body.approvals), provider=director_profile.PROVIDER,
+               model=director_profile.model(body.model)["id"])
     rn.runs.save(run)
     rn.write_project_md(run)
     env = rn.env(run, token)

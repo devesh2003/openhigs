@@ -63,7 +63,7 @@ def image_content(img: Image) -> list[dict[str, Any]]:
 
 def to_content(result: Any) -> list[dict[str, Any]]:
     """Tool results: str, dict/list (JSON), Image, or a list mixing those."""
-    items = result if isinstance(result, list) and any(isinstance(r, Image) for r in result) else [result]
+    items = result if isinstance(result, list) and any(isinstance(r, (Image, str)) for r in result) else [result]
     out: list[dict[str, Any]] = []
     for r in items:
         if isinstance(r, Image):

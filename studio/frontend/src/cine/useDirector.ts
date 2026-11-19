@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { api } from '../api'
 import { useToast } from '../components/Toast'
-import { ACTIVE_STATUSES, directorApi, type DirectorRun, type RunEvent, type StartOptions } from './director'
+import { ACTIVE_STATUSES, directorApi, type DirectorModel, type DirectorRun, type RunEvent, type StartOptions } from './director'
 
 const MAX_EVENTS = 600
 
@@ -12,6 +12,7 @@ export function useDirector(projectId: string | null) {
   const [events, setEvents] = useState<RunEvent[]>([])
   const [loading, setLoading] = useState(false)
   const [busy, setBusy] = useState<string | null>(null)
+  const [models, setModels] = useState<DirectorModel[]>([])
   const runRef = useRef<DirectorRun | null>(null)
   runRef.current = run
 
@@ -19,6 +20,10 @@ export function useDirector(projectId: string | null) {
     const r = await directorApi.get(rid)
     setRun(r.run)
     setEvents(r.events.slice(-MAX_EVENTS))
+  }, [])
+
+  useEffect(() => {
+    directorApi.models().then(setModels).catch(() => undefined)
   }, [])
 
   useEffect(() => {
@@ -89,12 +94,14 @@ export function useDirector(projectId: string | null) {
   return {
     run,
     events,
+    models,
     loading,
     busy,
     active: !!run && ACTIVE_STATUSES.includes(run.status),
     start,
-    answer: (answer: string, approve?: boolean) => (rid ? act('answer', () => directorApi.answer(rid, answer, approve)) : null),
-    message: (text: string) => (rid ? act('message', () => directorApi.message(rid, text)) : null),
+    answer: (answer: string, approve?: boolean, model?: string) =>
+      rid ? act('answer', () => directorApi.answer(rid, answer, approve, model)) : null,
+    message: (text: string, model?: string) => (rid ? act('message', () => directorApi.message(rid, text, model)) : null),
     stop: () => (rid ? act('stop', () => directorApi.stop(rid)) : null),
     setBudgets: (b: Partial<DirectorRun['budgets']>) => (rid ? act('budgets', () => directorApi.budgets(rid, b)) : null),
     newRun: () => {

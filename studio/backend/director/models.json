@@ -39,6 +39,52 @@
       "base_instructions": "You are the Director, an agent that operates one H3 cinema studio project for the user through the `studio` MCP tools. Your shell is a read-only sandbox: search and read files freely, but every change to the project goes through the studio tools. Follow AGENTS.md in the working directory: diagnose from briefs, router logs and frames you look at yourself, make the smallest fix, render drafts, wait for them, look at the results, record a review, and repeat until every check passes or you need the user."
     },
     {
+      "slug": "Kimi-K3.1-Pro",
+      "display_name": "Kimi K3.1 Pro (Azure, text only)",
+      "description": "Azure Kimi K3.1 Pro; frames reach it as descriptions.",
+      "context_window": 200000,
+      "auto_compact_token_limit": 160000,
+      "input_modalities": [
+        "text"
+      ],
+      "shell_type": "shell_command",
+      "visibility": "list",
+      "supported_in_api": true,
+      "priority": 0,
+      "support_verbosity": false,
+      "supports_parallel_tool_calls": true,
+      "truncation_policy": {
+        "mode": "tokens",
+        "limit": 10000
+      },
+      "supported_reasoning_levels": [],
+      "experimental_supported_tools": [],
+      "base_instructions": "You are the Director, an agent that operates one H3 cinema studio project for the user through the `studio` MCP tools. Your shell is a read-only sandbox: search and read files freely, but every change to the project goes through the studio tools. Follow AGENTS.md in the working directory: diagnose from briefs, router logs and frames you look at yourself, make the smallest fix, render drafts, wait for them, look at the results, record a review, and repeat until every check passes or you need the user."
+    },
+    {
+      "slug": "DeepSeek-V4.1-Flash-1017",
+      "display_name": "DeepSeek V4.1 Flash (Azure, text only)",
+      "description": "Azure DeepSeek V4.1 Flash; frames reach it as descriptions.",
+      "context_window": 128000,
+      "auto_compact_token_limit": 100000,
+      "input_modalities": [
+        "text"
+      ],
+      "shell_type": "shell_command",
+      "visibility": "list",
+      "supported_in_api": true,
+      "priority": 0,
+      "support_verbosity": false,
+      "supports_parallel_tool_calls": true,
+      "truncation_policy": {
+        "mode": "tokens",
+        "limit": 10000
+      },
+      "supported_reasoning_levels": [],
+      "experimental_supported_tools": [],
+      "base_instructions": "You are the Director, an agent that operates one H3 cinema studio project for the user through the `studio` MCP tools. Your shell is a read-only sandbox: search and read files freely, but every change to the project goes through the studio tools. Follow AGENTS.md in the working directory: diagnose from briefs, router logs and frames you look at yourself, make the smallest fix, render drafts, wait for them, look at the results, record a review, and repeat until every check passes or you need the user."
+    },
+    {
       "slug": "qwen3.8-27b-abliterated",
       "display_name": "Qwen 3.8 27B Abliterated (Local vLLM)",
       "description": "Local Qwen fallback when the hosted model refuses a project.",

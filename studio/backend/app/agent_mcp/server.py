@@ -27,6 +27,13 @@ URL = os.environ.get("STUDIO_URL", "http://127.0.0.1:8001").rstrip("/")
 TOKEN = os.environ.get("STUDIO_AGENT_TOKEN", "")
 PID = os.environ.get("STUDIO_PROJECT_ID", "")
 RUN_DIR = Path(os.environ.get("STUDIO_RUN_DIR", "."))
+# 0 for a text-only model: images come back as local vision-model descriptions
+VISION = os.environ.get("STUDIO_DIRECTOR_VISION", "1") != "0"
+DESCRIBE = ("You describe images for a film director who cannot see them. Cover subjects (appearance, face, hair, "
+            "wardrobe), props (shape, colour, material, count), setting, light, framing and camera angle, every piece "
+            "of on-screen or printed text verbatim, and any visual glitch (warped hands or faces, melting objects). "
+            "For a grid of frames, go frame by frame in reading order. For two frames side by side, list every "
+            "difference between left and right.")
 DRAFT = {"output": {"tier": "draft"}, "sampling": {"quality": "fast"}}
 UNDRAFT = {"output": {"tier": None}, "sampling": {"quality": None}}
 
@@ -392,7 +399,7 @@ async def grab_still(take_id: str, name: str, at: float | None = None, box: list
     log_event("grab_still", take=take_id, asset=out["asset"]["id"])
     info = {k: out[k] for k in ("sourceTake", "frame", "t", "crop", "warnings")}
     info["asset"] = {"id": out["asset"]["id"], "name": out["asset"]["name"]}
-    return [Image(path, f"New reference {out['asset']['id']}"), info] if path.exists() else info
+    return (await _images([{"path": str(path), "caption": f"New reference {out['asset']['id']}"}])) + [info]
 
 
 # ---------------------------------------------------------------- render
@@ -534,8 +541,20 @@ async def wait_for_jobs(take_ids: list[str] | None = None, scene_id: str | None 
 
 # ---------------------------------------------------------------- look
 
-def _images(files: list[dict[str, Any]]) -> list[Image]:
-    return [Image(Path(f["path"]), f.get("caption") or "") for f in files if Path(f["path"]).exists()]
+async def _images(files: list[dict[str, Any]], focus: str = "") -> list[Any]:
+    """The images themselves, or for a text-only model their descriptions by the local vision model."""
+    present = [f for f in files if Path(f["path"]).exists()]
+    if VISION:
+        return [Image(Path(f["path"]), f.get("caption") or "") for f in present]
+    out: list[Any] = []
+    for f in present:
+        try:
+            d = await api.call("POST", "/api/studio/frames/describe",
+                               json={"paths": [f["path"]], "question": DESCRIBE + (f" Focus: {focus}" if focus else "")})
+            out.append(f"[{f.get('caption') or 'image'}] (local vision model; image at {f['path']})\n{d['answer']}")
+        except ToolError as e:
+            out.append(f"[{f.get('caption') or 'image'}] image at {f['path']}; description unavailable ({e})")
+    return out
 
 
 @server.tool("contact_sheet", "Look at a finished take: an evenly spaced, labelled grid of frames from its kept "
@@ -546,7 +565,7 @@ async def contact_sheet(take_id: str, n: int = 8):
     log_event("look", tool="contact_sheet", take=take_id, file=r["sheet"]["path"])
     meta = {k: r[k] for k in ("take", "clip", "keptSeconds", "resolution", "tier")}
     meta["frames"] = [{"path": f["path"], "label": f["caption"]} for f in r["frames"]]
-    return _images([r["sheet"]]) + [meta]
+    return await _images([r["sheet"]]) + [meta]
 
 
 @server.tool("frames_at", "Single frames of a take at given seconds (into the kept window); full_res for detail.",
@@ -555,7 +574,7 @@ async def frames_at(take_id: str, times: list[float], full_res: bool = False):
     r = await api.call("GET", f"/api/studio/frames/takes/{take_id}/at",
                        params={"t": ",".join(f"{t:.3f}" for t in times), "full": str(full_res).lower()})
     log_event("look", tool="frames_at", take=take_id, files=[f["path"] for f in r["frames"]])
-    return _images(r["frames"]) + [{"tier": r.get("tier"), "keptSeconds": r.get("keptSeconds")}]
+    return await _images(r["frames"]) + [{"tier": r.get("tier"), "keptSeconds": r.get("keptSeconds")}]
 
 
 @server.tool("boundary_pair", "Look at a cut: the last kept frame of clip A next to the first kept frame of clip B, "
@@ -566,7 +585,7 @@ async def boundary_pair(clip_a: str, clip_b: str, take_a: str | None = None, tak
     params = {k: v for k, v in (("take_a", take_a), ("take_b", take_b)) if v}
     r = await api.call("GET", f"/api/studio/frames/boundary/{clip_a}/{clip_b}", params=params or None)
     log_event("look", tool="boundary_pair", clips=[clip_a, clip_b], file=r["pair"]["path"])
-    return _images([r["pair"]]) + [{"last": {k: r["last"][k] for k in ("take", "frame", "path")},
+    return await _images([r["pair"]]) + [{"last": {k: r["last"][k] for k in ("take", "frame", "path")},
                                     "first": {k: r["first"][k] for k in ("take", "frame", "path")}}]
 
 
@@ -576,7 +595,7 @@ async def boundary_pair(clip_a: str, clip_b: str, take_a: str | None = None, tak
 async def reference_vs_render(take_id: str, subject_id: str):
     r = await api.call("GET", f"/api/studio/frames/takes/{take_id}/reference/{subject_id}")
     log_event("look", tool="reference_vs_render", take=take_id, file=r["composite"]["path"])
-    return _images([r["composite"]]) + [{"subject": r["subject"], "attachedToClip": r["attachedToClip"]}]
+    return await _images([r["composite"]]) + [{"subject": r["subject"], "attachedToClip": r["attachedToClip"]}]
 
 
 @server.tool("zoom", "Crop an image (a frame or sheet path from the other tools) to box [x0,y0,x1,y1] as fractions, "
@@ -584,7 +603,7 @@ async def reference_vs_render(take_id: str, subject_id: str):
              readOnlyHint=True)
 async def zoom(path: str, box: list[float]):
     r = await api.call("POST", "/api/studio/frames/zoom", json={"path": path, "box": box})
-    return _images([r["image"]])
+    return await _images([r["image"]])
 
 
 @server.tool("describe_frames", "Ask the local vision model about frame images (a second opinion; it quotes "
@@ -688,7 +707,7 @@ async def set_continuity(scene_id: str, mode: str | None = None, seams: str | No
              obj({"take_id": STR}, ("take_id",)), readOnlyHint=True)
 async def edge_frames(take_id: str):
     r = await api.call("GET", f"/api/studio/frames/takes/{take_id}/at", params={"t": "0,9999", "full": "false"})
-    return _images(r["frames"]) + [{"first": r["frames"][0]["path"], "last": r["frames"][-1]["path"]}]
+    return await _images(r["frames"]) + [{"first": r["frames"][0]["path"], "last": r["frames"][-1]["path"]}]
 
 
 @server.tool("look_at_asset", "Look at a library asset: a labelled contact sheet of a reference video (with its "
@@ -700,7 +719,7 @@ async def look_at_asset(asset_id: str, n: int = 8, start: float = 0.0, end: floa
         params["end"] = end
     r = await api.call("GET", f"/api/studio/frames/assets/{asset_id}/sheet", params=params)
     meta = {k: r.get(k) for k in ("kind", "durationS", "analysis") if r.get(k) is not None}
-    return _images([r["sheet"]]) + [meta]
+    return await _images([r["sheet"]]) + [meta]
 
 
 @server.tool("still_from_asset", "Make a reference image from a library video (frame at `at` seconds or position "
@@ -717,7 +736,7 @@ async def still_from_asset(asset_id: str, name: str, at: float | None = None, po
     path = config.UPLOADS_DIR / f"{out['asset']['id']}.jpg"
     info = {"asset": {"id": out["asset"]["id"], "name": out["asset"]["name"]}, "t": out.get("t"), "crop": out.get("crop")}
     log_event("still_from_asset", source=asset_id, asset=out["asset"]["id"])
-    return [Image(path, f"New reference {out['asset']['id']}"), info] if path.exists() else info
+    return (await _images([{"path": str(path), "caption": f"New reference {out['asset']['id']}"}])) + [info]
 
 
 # ---------------------------------------------------------------- evaluate

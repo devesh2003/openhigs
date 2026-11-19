@@ -50,6 +50,7 @@ export interface DirectorRun {
   result: RunResult | null
   watch?: boolean
   everyMinutes?: number | null
+  model?: string | null
   created_at: number
   updated_at: number
 }
@@ -76,8 +77,18 @@ export type RunEvent = { i?: number; t: number } & (
 
 export const ACTIVE_STATUSES: RunStatus[] = ['starting', 'running']
 
+export interface DirectorModel {
+  id: string
+  label: string
+  vision: boolean
+  note: string
+  available: boolean
+  default: boolean
+}
+
 export interface StartOptions {
   goal: string
+  model?: string
   budgets?: Partial<DirectorRun['budgets']>
   watch?: boolean
   approvals?: string[]
@@ -116,9 +127,11 @@ export const directorApi = {
   runs: async (pid: string) => (await request<{ runs: DirectorRun[] }>('GET', `/projects/${id(pid)}/director/runs`)).runs,
   start: (pid: string, opts: StartOptions) => request<DirectorRun>('POST', `/projects/${id(pid)}/director/runs`, opts),
   get: (rid: string, after = 0) => request<{ run: DirectorRun; events: RunEvent[] }>('GET', `/director/runs/${id(rid)}?after=${after}`),
-  answer: (rid: string, answer: string, approve?: boolean) =>
-    request<DirectorRun>('POST', `/director/runs/${id(rid)}/answer`, { answer, approve: approve ?? null }),
-  message: (rid: string, text: string) => request<DirectorRun>('POST', `/director/runs/${id(rid)}/message`, { text }),
+  models: async () => (await request<{ models: DirectorModel[] }>('GET', '/director/models')).models,
+  answer: (rid: string, answer: string, approve?: boolean, model?: string) =>
+    request<DirectorRun>('POST', `/director/runs/${id(rid)}/answer`, { answer, approve: approve ?? null, model: model ?? null }),
+  message: (rid: string, text: string, model?: string) =>
+    request<DirectorRun>('POST', `/director/runs/${id(rid)}/message`, { text, model: model ?? null }),
   stop: (rid: string) => request<DirectorRun>('POST', `/director/runs/${id(rid)}/stop`),
   budgets: (rid: string, b: Partial<DirectorRun['budgets']>) => request<DirectorRun>('POST', `/director/runs/${id(rid)}/budgets`, b),
   approve: (rid: string, keys: string[]) => request<DirectorRun>('POST', `/director/runs/${id(rid)}/approve`, { keys }),

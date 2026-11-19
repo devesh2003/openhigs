@@ -18,7 +18,7 @@ import {
 } from 'lucide-react'
 import { api } from '../api'
 import { cn } from '../lib/utils'
-import { confirmLabel, parseFinal, STATUS_LABEL, type EventImage, type Review, type RunEvent, type RunQuestion } from './director'
+import { confirmLabel, parseFinal, STATUS_LABEL, type DirectorModel, type EventImage, type Review, type RunEvent, type RunQuestion } from './director'
 import { Badge, Btn, textareaCls } from './ui'
 import type { DirectorState } from './useDirector'
 
@@ -52,6 +52,11 @@ export function DirectorPanel({ director, onClose, className }: { director: Dire
         <Bot className="size-4 text-accent" />
         <h2 className="text-[13px] font-semibold text-white/90">Director</h2>
         {run && <Badge className={cn('border', STATUS_TONE[run.status])}>{STATUS_LABEL[run.status]}</Badge>}
+        {run && (
+          <span className="truncate text-[10.5px] text-white/35" title="Model for this run">
+            {director.models.find((m) => m.id === run.model)?.label ?? run.model ?? ''}
+          </span>
+        )}
         <div className="ml-auto flex items-center gap-1">
           {active && (
             <Btn size="sm" variant="danger" icon={<CircleStop className="size-3.5" />} busy={director.busy === 'stop'} onClick={() => void director.stop()}>
@@ -146,6 +151,9 @@ function StartForm({ director }: { director: DirectorState }) {
   const [gpu, setGpu] = useState(45)
   const [watch, setWatch] = useState(false)
   const [fullQuality, setFullQuality] = useState(false)
+  const [model, setModel] = useState<string>('')
+  const start = () =>
+    void director.start({ goal, budgets: { gpuMinutes: gpu }, watch, approvals: fullQuality ? ['full_quality'] : [], model: model || undefined })
   return (
     <div className="scroll-thin flex-1 space-y-3 overflow-y-auto p-3">
       <p className="text-[12px] leading-relaxed text-white/55">
@@ -159,10 +167,14 @@ function StartForm({ director }: { director: DirectorState }) {
         placeholder="e.g. Clip 1 and 2 don't match at the cut; fix it."
         className={cn(textareaCls, 'py-2')}
         onKeyDown={(e) => {
-          if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && goal.trim().length > 2) void director.start({ goal, budgets: { gpuMinutes: gpu }, watch, approvals: fullQuality ? ['full_quality'] : [] })
+          if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && goal.trim().length > 2) start()
         }}
       />
       <div className="space-y-2 text-[12px] text-white/70">
+        <label className="flex items-center justify-between gap-2">
+          Model
+          <ModelSelect models={director.models} value={model} onChange={setModel} />
+        </label>
         <label className="flex items-center justify-between gap-2">
           GPU budget (minutes)
           <input
@@ -189,7 +201,7 @@ function StartForm({ director }: { director: DirectorState }) {
         icon={<Play className="size-3.5" />}
         busy={director.busy === 'start'}
         disabled={goal.trim().length < 3}
-        onClick={() => void director.start({ goal, budgets: { gpuMinutes: gpu }, watch, approvals: fullQuality ? ['full_quality'] : [] })}
+        onClick={start}
       >
         Start
       </Btn>
@@ -197,22 +209,54 @@ function StartForm({ director }: { director: DirectorState }) {
   )
 }
 
+function ModelSelect({ models, value, onChange }: { models: DirectorModel[]; value: string; onChange: (v: string) => void }) {
+  const current = models.find((m) => m.id === value) ?? models.find((m) => m.default)
+  return (
+    <select
+      value={value || current?.id || ''}
+      onChange={(e) => onChange(e.target.value)}
+      title={current?.note}
+      className="h-7 max-w-[220px] rounded-md border border-white/[0.08] bg-white/[0.03] px-1.5 text-[11.5px] text-white/85 outline-none focus:border-accent/50"
+    >
+      {models.map((m) => (
+        <option key={m.id} value={m.id} disabled={!m.available} className="bg-ink">
+          {m.label}
+          {m.vision ? '' : ' (text only)'}
+          {m.available ? '' : ' (unavailable)'}
+        </option>
+      ))}
+    </select>
+  )
+}
+
 function Footer({ director }: { director: DirectorState }) {
   const { run, active } = director
   const [text, setText] = useState('')
+  const [model, setModel] = useState('')
+  useEffect(() => setModel(''), [run?.id])
   if (!run || active) return null
   const q = run.status === 'needs_user' ? run.question : null
-  const canResume = !!run.threadId && run.status !== 'stopped'
-  if (!canResume) return null
+  if (!run.threadId) {
+    return (
+      <div className="shrink-0 border-t border-white/[0.06] p-2.5 text-[12px] text-white/55">
+        This run stopped before it started a session, so it cannot be continued.{' '}
+        <Btn size="sm" variant="primary" onClick={director.newRun} className="ml-1">
+          Start a new goal
+        </Btn>
+      </div>
+    )
+  }
+  const chosen = model && model !== run.model ? model : undefined
   const send = async () => {
     const t = text.trim()
     if (!t) return
-    const r = q ? await director.answer(t) : await director.message(t)
+    const r = q ? await director.answer(t, undefined, chosen) : await director.message(t, chosen)
     if (r) setText('')
   }
   return (
     <div className="shrink-0 space-y-2 border-t border-white/[0.06] p-2.5">
-      {q && <QuestionCard q={q} director={director} />}
+      {q && <QuestionCard q={q} director={director} model={chosen} />}
+      {run.status === 'stopped' && <p className="text-[11px] text-white/40">Stopped. Send a message to continue this run, or start a new goal.</p>}
       <div className="flex items-end gap-2">
         <textarea
           value={text}
@@ -229,11 +273,15 @@ function Footer({ director }: { director: DirectorState }) {
         />
         <Btn variant="primary" icon={<Send className="size-3.5" />} busy={director.busy === 'answer' || director.busy === 'message'} onClick={() => void send()} aria-label="Send" />
       </div>
+      <div className="flex items-center justify-between gap-2 text-[11px] text-white/40">
+        <span>Model for the next turn</span>
+        <ModelSelect models={director.models} value={model || run.model || ''} onChange={setModel} />
+      </div>
     </div>
   )
 }
 
-function QuestionCard({ q, director }: { q: RunQuestion; director: DirectorState }) {
+function QuestionCard({ q, director, model }: { q: RunQuestion; director: DirectorState; model?: string }) {
   const fileRef = useRef<HTMLInputElement>(null)
   const [uploading, setUploading] = useState(false)
   const upload = async (files: FileList | null) => {
@@ -245,7 +293,7 @@ function QuestionCard({ q, director }: { q: RunQuestion; director: DirectorState
         const a = await api.uploadAsset(f)
         names.push(`${a.name} (asset ${a.id})`)
       }
-      await director.answer(`I uploaded ${names.join(', ')} to the library for this.`)
+      await director.answer(`I uploaded ${names.join(', ')} to the library for this.`, undefined, model)
     } finally {
       setUploading(false)
     }
@@ -257,16 +305,16 @@ function QuestionCard({ q, director }: { q: RunQuestion; director: DirectorState
       <div className="mt-2 flex flex-wrap gap-1.5">
         {q.confirm ? (
           <>
-            <Btn size="sm" variant="primary" icon={<Check className="size-3.5" />} busy={director.busy === 'answer'} onClick={() => void director.answer('Approved.', true)}>
+            <Btn size="sm" variant="primary" icon={<Check className="size-3.5" />} busy={director.busy === 'answer'} onClick={() => void director.answer('Approved.', true, model)}>
               Approve
             </Btn>
-            <Btn size="sm" busy={director.busy === 'answer'} onClick={() => void director.answer('Declined.', false)}>
+            <Btn size="sm" busy={director.busy === 'answer'} onClick={() => void director.answer('Declined.', false, model)}>
               Decline
             </Btn>
           </>
         ) : (
           q.options.map((o) => (
-            <Btn key={o} size="sm" busy={director.busy === 'answer'} onClick={() => void director.answer(o)}>
+            <Btn key={o} size="sm" busy={director.busy === 'answer'} onClick={() => void director.answer(o, undefined, model)}>
               {o}
             </Btn>
           ))
