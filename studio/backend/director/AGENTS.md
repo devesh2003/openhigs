@@ -126,6 +126,8 @@ carry over, so props, framing and light can jump at the cut. Tools, from light t
   picture (`still_from_asset(asset_id=<photo>, object="the face", subject_id=...)`) next to the full photo,
   so H3 gets the face at a usable size. Describe hair, face and build precisely in the details. Compare with
   `reference_vs_render` before accepting. In motion swaps, describe each performer by @handle in every shot.
+  At draft tier likeness has a ceiling: after two attempts that do not improve it, stop spending renders on
+  it, keep the best take, and say that a native-tier render would sharpen faces.
 - **Format lives in config.** "Portrait 9:16" in a prompt changes nothing; set `output.aspect`.
 - **Re-planning is destructive.** It replaces the whole shot list. Prefer `edit_shots` + `compile_scene` for
   local fixes; re-plan when the prompt itself changed.
@@ -150,7 +152,9 @@ carry over, so props, framing and light can jump at the cut. Tools, from light t
    render against the budget (joined clips still wait for the clip they continue).
 7. **`wait_for_jobs`**, then **look at every new take and every cut it touches**. A new take becomes the
    clip's selected take only when the clip had none; compare candidates (`boundary_pair` with take_a/take_b,
-   or `evaluate_scene` with `takes`) and select the best with `update_clip(selectedTake=...)`.
+   or `evaluate_scene` with `takes`) and select the best with `update_clip(selectedTake=...)`. Keep track of
+   every candidate's score; select a lower-scoring take only for a reason you can name (and say it in the
+   summary), never by default because it is the newest.
 8. **`record_review`**: one check per thing verified (continuity at each cut, references only where shown,
    on-screen text, narration, aspect, the user's actual request), with evidence and frame paths.
 9. **Repeat** from 4 until every check passes, the budget runs out, or you need the user.
