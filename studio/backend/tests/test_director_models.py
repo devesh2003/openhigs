@@ -51,8 +51,8 @@ class PrepareTest(unittest.TestCase):
         from fastapi.testclient import TestClient
         ok = (b"event: response.created\ndata: {}\n\nevent: response.output_item.added\ndata: {}\n\n"
               b"event: response.completed\ndata: {}\n\n")
-        bad = (b"event: response.created\ndata: {}\n\nevent: response.failed\ndata: {\"error\": "
-               b"{\"message\": \"Image processing blocked due to content policy violation.\"}}\n\n")
+        bad = (b"event: response.created\ndata: {}\n\nevent: response.failed\ndata: {\"error\": null}\n\n"
+               b"event: error\ndata: {\"message\": \"Image processing blocked due to content policy violation.\"}\n\n")
         sent = []
 
         def upstream(request):
@@ -79,7 +79,8 @@ class PrepareTest(unittest.TestCase):
 
         with patch.object(director_llm, "_local", lambda r: None), patch.object(director_llm, "_describe", describe), \
                 patch.object(director_llm.httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(upstream), **kw)), \
-                patch.dict(director_llm._WITHHELD, clear=True), patch.object(director_llm, "_PASSED", set()):
+                patch.dict(director_llm._WITHHELD, clear=True), patch.object(director_llm, "_PASSED", set()), \
+                patch.object(director_llm, "_save_filter", lambda: None):
             self.assertIn(b"response.completed", turn(["GOOD"]))
             self.assertIn(b"response.completed", turn(["GOOD", "BAD"]))   # rejected once, retried without BAD
             self.assertEqual(len(sent), 3)
@@ -89,6 +90,13 @@ class PrepareTest(unittest.TestCase):
             self.assertIn(b"response.completed", turn(["GOOD", "BAD", "NEW"]))  # later turns skip BAD up front
             self.assertEqual(len(sent), 4)
             self.assertNotIn(b"BAD", sent[3])
+            director_llm._PASSED.clear()   # after a restart without memory: only the newest images are withheld
+            director_llm._WITHHELD.clear()
+            self.assertIn(b"response.completed", turn(["OLD1", "OLD2"]))
+            director_llm._PASSED.clear()
+            body = {"role": "user", "content": [{"type": "input_image", "image_url": "data:image/jpeg;base64,BAD"}]}
+            self.assertEqual(director_llm._suspects([{"x": [{"type": "input_image", "image_url": "data:,OLD1"}]}, body], False),
+                             ["data:image/jpeg;base64,BAD"])
 
     def test_local_model_goes_to_vllm(self):
         up, _ = director_llm.prepare(self.body(director_profile.LOCAL_MODEL))

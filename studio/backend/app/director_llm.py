@@ -67,8 +67,38 @@ def _sha(url: str) -> str:
 # the whole thread every turn, so one rejected image would fail every later request of the run. Images that
 # went through once are remembered; on a rejection the new ones are withheld from then on and replaced by the
 # local vision model's description.
-_PASSED: set[str] = set()
-_WITHHELD: dict[str, str] = {}   # image sha -> replacement text
+_FILTER_FILE = config.DATA_DIR / "director_llm_filter.json"   # survives studio restarts
+
+
+def _load_filter() -> tuple[set[str], dict[str, str]]:
+    try:
+        d = json.loads(_FILTER_FILE.read_text())
+        return set(d.get("passed") or []), dict(d.get("withheld") or {})
+    except (OSError, ValueError):
+        return set(), {}
+
+
+_PASSED, _WITHHELD = _load_filter()   # image shas that went through; image sha -> replacement text
+
+
+def _save_filter() -> None:
+    try:
+        _FILTER_FILE.write_text(json.dumps({"passed": sorted(_PASSED)[-5000:], "withheld": _WITHHELD}))
+    except OSError as e:
+        log.warning("could not save the content-filter memory: %s", e)
+
+
+def _suspects(items: list[Any], wide: bool) -> list[str]:
+    """Images to withhold after a rejection: first those of the newest input item that has images not known
+    to pass (the tool result just added), then every image not known to pass, then all of them."""
+    def fresh(its: Any) -> list[str]:
+        return [u for u in _image_urls(its) if _sha(u) not in _PASSED and _sha(u) not in _WITHHELD]
+
+    if not wide:
+        for it in reversed(items):
+            if fresh(it):
+                return fresh(it)
+    return fresh(items) or [u for u in _image_urls(items) if _sha(u) not in _WITHHELD]
 
 
 async def _describe(url: str) -> str:
@@ -164,19 +194,25 @@ async def responses(request: Request):
             # A rejection arrives as response.failed before any output; look at the head of the stream first.
             async for chunk in chunks:
                 head += chunk
-                if b"response.output_item.added" in head or b"response.failed" in head or b"event: error" in head:
+                if b"response.output_item.added" in head:
                     break
-        images = [_sha(u) for u in _image_urls(body.get("input"))]
+                if b"response.failed" in head or b"event: error" in head:
+                    async for rest in chunks:  # the reason comes in a later event; a failed stream is short
+                        head += rest
+                    break
+        images = {_sha(u) for u in _image_urls(body.get("input"))}
         if not _filtered(head) or attempt == 2:
-            if head and not _filtered(head):
+            if head and not _filtered(head) and not images <= _PASSED:
                 _PASSED.update(images)
+                _save_filter()
             break
         await upstream_r.aclose()
-        new = [u for u in _image_urls(body["input"]) if _sha(u) not in _PASSED] or _image_urls(body["input"])
+        new = _suspects(body["input"], wide=attempt > 0)
         log.warning("director model %s: content filter rejected the request; withholding %d image(s) and retrying",
                     body.get("model"), len(new))
         for u in new:
             _WITHHELD[_sha(u)] = await _describe(u)
+        _save_filter()
         body["input"] = _withhold(body["input"])
     if upstream_r.status_code >= 400:
         text = await upstream_r.aread()
