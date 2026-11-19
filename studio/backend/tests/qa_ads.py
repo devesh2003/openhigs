@@ -74,6 +74,26 @@ class AdQA(QA):
         with self.lock:
             super().log(sc, msg)
 
+    def req(self, method: str, path: str, **kw: Any) -> Any:
+        """Rides out studio restarts (a deploy during a long round)."""
+        for i in range(60):
+            try:
+                return super().req(method, path, **kw)
+            except httpx.TransportError:
+                if i == 59:
+                    raise
+                time.sleep(10)
+
+    def started(self, ad_id: str, entry: dict[str, Any] | None = None) -> dict[str, Any] | None:
+        """The project and run of an ad in this round (so a restarted harness adopts it)."""
+        path = self.out / "runs.json"
+        with self.lock:
+            runs = json.loads(path.read_text()) if path.exists() else {}
+            if entry is not None:
+                runs[ad_id] = entry
+                path.write_text(json.dumps(runs, indent=1))
+            return runs.get(ad_id)
+
     @staticmethod
     def answer(q: dict[str, Any]) -> tuple[str, bool | None]:
         key = q.get("confirm") or ""
@@ -102,11 +122,19 @@ class AdQA(QA):
         a = self.asset(ad["asset"])
         dur = float(a.get("durationS") or a.get("duration_s") or 30)
         sc = {"id": ad["id"], "title": ad["title"], "goal": goal(ad, dur), "budgets": budgets(dur)}
-        pid = self.req("POST", "/api/studio/projects", json={"name": f"qa-ad-{ad['id']}-{int(t0)}"})["project"]["id"]
-        run = self.req("POST", f"/api/studio/projects/{pid}/director/runs",
-                       json={"goal": sc["goal"], "budgets": sc["budgets"], "approvals": ["full_quality"], "model": model})
-        rid = run["id"]
-        self.log(sc, f"project {pid} run {rid} ({dur:.1f} s original, budgets {sc['budgets']})")
+        prev = self.started(ad["id"])
+        if prev:
+            pid, rid, t0 = prev["project"], prev["run"], prev["t0"]
+            self.log(sc, f"adopting project {pid} run {rid}")
+            if self.req("GET", f"/api/studio/director/runs/{rid}?after=1000000000")["run"]["status"] == "error":
+                self.req("POST", f"/api/studio/director/runs/{rid}/message",
+                         json={"text": "Continue where you left off; the goal is unchanged."})
+        else:
+            pid = self.req("POST", "/api/studio/projects", json={"name": f"qa-ad-{ad['id']}-{int(t0)}"})["project"]["id"]
+            rid = self.req("POST", f"/api/studio/projects/{pid}/director/runs", json={
+                "goal": sc["goal"], "budgets": sc["budgets"], "approvals": ["full_quality"], "model": model})["id"]
+            self.started(ad["id"], {"project": pid, "run": rid, "t0": t0})
+            self.log(sc, f"project {pid} run {rid} ({dur:.1f} s original, budgets {sc['budgets']})")
         answers: list[dict[str, Any]] = []
         retries = 0
         while True:
@@ -119,7 +147,7 @@ class AdQA(QA):
                 self.log(sc, f"Q: {str(q.get('question'))[:160]} -> A: {text[:80]}")
                 self.req("POST", f"/api/studio/director/runs/{rid}/answer", json={"answer": text, "approve": approve})
                 continue
-            if run["status"] == "error" and retries < 3 and time.time() - t0 < cap_min * 60:
+            if run["status"] == "error" and retries < 6 and time.time() - t0 < cap_min * 60:
                 retries += 1
                 err = (run.get("result") or {}).get("summary") or ""
                 self.log(sc, f"run error ({err[:160]}); resuming in 2 min (retry {retries})")
