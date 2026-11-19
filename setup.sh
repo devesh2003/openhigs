@@ -5,7 +5,7 @@
 #   ./setup.sh --only models      # a subset: comma-separated step names
 #   ./setup.sh --skip llm-quantize
 #
-# Steps: system gpu env models comfyui llm llm-quantize studio services check
+# Steps: system gpu env models comfyui llm llm-quantize studio director services check
 #
 # Environment:
 #   LLM_QUANTIZE=0   skip self-quantization (~1 h on an H100) and use the pinned community AWQ build
@@ -15,7 +15,7 @@ set -euo pipefail
 
 H3_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 H3_USER="${H3_USER:-${SUDO_USER:-$(id -un)}}"
-ALL_STEPS="system gpu env models comfyui llm llm-quantize studio services check"
+ALL_STEPS="system gpu env models comfyui llm llm-quantize studio director services check"
 ONLY=""; SKIP=""
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -35,6 +35,8 @@ COMMUNITY_AWQ_REV="2ed4fd44ddc181a74659737e6189cc95bd7945c9"
 TORCH_INDEX="https://download.pytorch.org/whl/cu130"
 TORCH_PKGS="torch==2.14.1 torchvision==0.29.1 torchaudio==2.11.0"
 VLLM_PKGS="vllm==0.33.0"
+CODEX_VERSION="0.169.0"
+DIRECTOR_PKGS="faster-whisper==1.2.1 insightface==2.1 opencv-python-headless==5.0.0.93 onnxruntime==1.32.0"
 QUANT_PKGS="llmcompressor==0.15.0 compressed-tensors==0.20.1 transformers==5.21.0 accelerate==1.15.0 datasets==5.2.0 pillow torchvision"
 
 log()  { printf '\n\033[1;32m==> %s\033[0m\n' "$*"; }
@@ -245,6 +247,27 @@ step_studio() {
   mkdir -p "$H3_ROOT/studio/data"/{uploads,outputs,work}
   (cd "$b" && venv/bin/python -m unittest discover -s workflows/tests -p "test_*.py" 2>&1 | tail -1)
   (cd "$b" && STUDIO_DATA_DIR="$(mktemp -d)" venv/bin/python -m unittest discover -s tests -p "test_*.py" 2>&1 | tail -1)
+}
+
+# ---------------------------------------------------------------------------------------------------
+step_director() {
+  log "Director agent (Codex CLI $CODEX_VERSION, evaluation workers)"
+  if [ "$(codex --version 2>/dev/null | awk '{print $2}')" != "$CODEX_VERSION" ]; then
+    sudo npm install -g --no-audit --no-fund --loglevel=error "@openai/codex@$CODEX_VERSION" >/dev/null
+  fi
+  local v="$H3_ROOT/director-venv"
+  [ -x "$v/bin/python" ] || uv venv --python 3.12 -q "$v"
+  uv pip install --python "$v/bin/python" -q $DIRECTOR_PKGS
+  # Face (ArcFace) and speech-to-text models the evaluators load, fetched now so the first evaluation does not wait.
+  "$v/bin/python" -c "
+from insightface.app import FaceAnalysis
+FaceAnalysis(name='buffalo_l', providers=['CPUExecutionProvider'], allowed_modules=['detection', 'recognition']).prepare(ctx_id=-1)
+from faster_whisper.utils import download_model
+for m in ('small.en', 'small'):
+    download_model(m)
+" > "$LOGS/director_models.log" 2>&1 || die "Director model download failed (logs/director_models.log)"
+  (cd "$H3_ROOT/studio/backend" && venv/bin/python -m app.director_profile install)
+  echo "codex $(codex --version | awk '{print $2}'), workers $("$v/bin/python" -c 'import faster_whisper, insightface; print("faster-whisper", faster_whisper.__version__, "insightface", insightface.__version__)')"
 }
 
 # ---------------------------------------------------------------------------------------------------

@@ -6,13 +6,14 @@ Per scenario: a fresh project (or a clone), a Director run with the brief as the
 simulated user who answers questions (keeps draft mode, declines heavier renders, approves edits to its
 own scratch project), then an independent evaluation of every scene (Qwen-VL rubric, pixel and identity
 metrics, narration coverage, cut continuity). Writes results.json and report.html under
-/home/ubuntu/qa/director/<round>/.
+$QA_DIR/<round>/ (default ~/qa/director).
 """
 from __future__ import annotations
 
 import argparse
 import html
 import json
+import os
 import shutil
 import sys
 import time
@@ -24,9 +25,9 @@ import httpx
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from app import director_profile  # noqa: E402
+from app import config, director_profile  # noqa: E402
 
-OUT_ROOT = Path("/home/ubuntu/qa/director")
+OUT_ROOT = Path(os.environ.get("QA_DIR", Path.home() / "qa" / "director"))
 BUDGETS = {"gpuMinutes": 40, "renders": 10, "iterations": 4}
 
 SCENARIOS: list[dict[str, Any]] = [
@@ -185,7 +186,6 @@ def _img(src: str | None, dst_dir: Path) -> str:
 def report(results: list[dict[str, Any]], out: Path) -> None:
     img = out / "img"
     img.mkdir(exist_ok=True)
-    data = Path("/home/ubuntu/openhigs/studio/data")
     rows, body = [], []
     for r in results:
         sc, run = r["scenario"], r["run"]
@@ -211,7 +211,7 @@ def report(results: list[dict[str, Any]], out: Path) -> None:
                          f"(clips {sco.get('clips')}, cuts {sco.get('cuts')})</h3>")
             parts.append(f"<p>Subjects: {', '.join('@' + h for h in s['subjects']) or 'none'}</p>")
             if s.get("cut"):
-                src = data / "outputs" / Path(s["cut"]).name
+                src = config.OUTPUTS_DIR / Path(s["cut"]).name
                 if src.exists():
                     shutil.copy(src, img / src.name)
                     parts.append(f"<video controls width='420' src='img/{src.name}'></video>")
@@ -262,7 +262,7 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--round", default=time.strftime("r%m%d-%H%M"))
     ap.add_argument("--only", default="")
-    ap.add_argument("--base", default="http://127.0.0.1:8001")
+    ap.add_argument("--base", default=f"http://127.0.0.1:{config.STUDIO_PORT}")
     ap.add_argument("--cap", type=float, default=100, help="minutes per scenario before stopping the run")
     ap.add_argument("--reeval", action="store_true", help="re-score an existing round with the current evaluator")
     args = ap.parse_args()

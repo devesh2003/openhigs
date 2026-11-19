@@ -1,12 +1,13 @@
-"""Compare Director QA rounds: venv/bin/python tests/qa_compare.py r1/reeval r2 [...] -> /home/ubuntu/qa/director/compare.html"""
+"""Compare Director QA rounds: venv/bin/python tests/qa_compare.py r1/reeval r2 [...] -> $QA_DIR/compare.html (default ~/qa/director)"""
 from __future__ import annotations
 
 import html
 import json
+import os
 import sys
 from pathlib import Path
 
-ROOT = Path("/home/ubuntu/qa/director")
+ROOT = Path(os.environ.get("QA_DIR", Path.home() / "qa" / "director"))
 
 
 def load(name: str) -> dict[str, dict]:

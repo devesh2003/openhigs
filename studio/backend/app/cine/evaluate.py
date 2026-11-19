@@ -31,9 +31,10 @@ from .models import FPS
 
 log = logging.getLogger("studio.cine.evaluate")
 
-METRICS_PYTHON = config.env("DIRECTOR_METRICS_PYTHON", "/home/ubuntu/production/venv/bin/python")
+WORKER_PYTHON = str(config.STUDIO_DIR.parent / "director-venv" / "bin" / "python")  # made by setup.sh (director)
+METRICS_PYTHON = config.env("DIRECTOR_METRICS_PYTHON", WORKER_PYTHON)
 WORKER = config.BACKEND_DIR / "director" / "metrics_worker.py"
-ASR_PYTHON = config.env("DIRECTOR_ASR_PYTHON", "/home/ubuntu/openhigs/asr-venv/bin/python")
+ASR_PYTHON = config.env("DIRECTOR_ASR_PYTHON", WORKER_PYTHON)
 ASR_WORKER = config.BACKEND_DIR / "director" / "asr_worker.py"
 QUOTED = re.compile(r"[\"\u201c]([^\"\u201d]{2,120})[\"\u201d]")
 WEIGHTS = {"adherence": 0.30, "consistency": 0.20, "artifacts": 0.15, "aesthetic": 0.10, "text": 0.10,
@@ -142,11 +143,13 @@ async def _worker(job: dict[str, Any]) -> dict[str, Any]:
     return json.loads(out or b"{}")
 
 
-async def transcribe(video: Path, start: float, end: float) -> dict[str, Any]:
-    """Local speech-to-text of a time range (faster-whisper on CPU)."""
+async def transcribe(video: Path, start: float, end: float, any_language: bool = False) -> dict[str, Any]:
+    """Local speech-to-text of a time range (faster-whisper on CPU). `any_language` detects the language and
+    adds an English translation when it is not English."""
     if config.MOCK or not Path(ASR_PYTHON).exists():
         return {"error": "no local speech-to-text available"}
-    proc = await asyncio.create_subprocess_exec(ASR_PYTHON, str(ASR_WORKER), str(video), f"{start:.3f}", f"{end:.3f}",
+    args = [str(video), f"{start:.3f}", f"{end:.3f}"] + (["--any-language"] if any_language else [])
+    proc = await asyncio.create_subprocess_exec(ASR_PYTHON, str(ASR_WORKER), *args,
                                                 stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
                                                 env={**os.environ, "HF_HUB_DISABLE_TELEMETRY": "1"})
     try:

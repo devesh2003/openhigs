@@ -1,5 +1,5 @@
 """Pixel and identity metrics for Director evaluations. Runs in a venv with OpenCV, NumPy and
-insightface (DIRECTOR_METRICS_PYTHON, default /home/ubuntu/production/venv/bin/python):
+insightface (DIRECTOR_METRICS_PYTHON, default <repo>/director-venv/bin/python):
 
     python metrics_worker.py < job.json > metrics.json
 

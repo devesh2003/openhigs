@@ -20,6 +20,13 @@ health="$(curl -sf "http://127.0.0.1:${HTTP_PORT:-80}/api/health")"
 curl -sf "http://127.0.0.1:${HTTP_PORT:-80}/" | grep -q "<title>" && pass "UI served" || fail "UI served"
 "$H3_ROOT/ComfyUI/venv/bin/python" -c "import torch,sys; sys.exit(0 if torch.cuda.is_available() else 1)" 2>/dev/null \
   && pass "CUDA available" || fail "CUDA available"
+command -v codex >/dev/null && pass "Director: codex $(codex --version 2>/dev/null | awk '{print $2}')" \
+  || fail "Director: codex CLI missing (./setup.sh --only director)"
+"$H3_ROOT/director-venv/bin/python" -c "import faster_whisper, insightface, cv2" 2>/dev/null \
+  && pass "Director: evaluation workers" || fail "Director: evaluation workers (./setup.sh --only director)"
+models="$(curl -sf "http://127.0.0.1:${HTTP_PORT:-80}/api/studio/director/models")"
+[ -n "$models" ] && pass "Director: models $(echo "$models" | jq -r '[.models[] | select(.available) | .id] | join(", ")' 2>/dev/null)" \
+  || fail "Director: /api/studio/director/models"
 nvidia-smi --query-gpu=memory.used,memory.total --format=csv,noheader | sed 's/^/  gpu   /'
 
 if [ "${1:-}" = "--llm-tests" ]; then

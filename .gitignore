@@ -6,6 +6,7 @@
 /weights/
 /logs/
 /tools-venv/
+/director-venv/
 /llm/src/
 /llm/vllm-venv/
 /llm/quant-venv/

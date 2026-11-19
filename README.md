@@ -72,6 +72,7 @@ LLM endpoint:  http://<public-ip>:8000/v1  (model qwen3.8-27b-abliterated, key i
 | `llm` | vLLM 0.33 and llm-compressor 0.15 environments |
 | `llm-quantize` | AWQ W4A16 quantization of Qwen3.8-27B abliterated ([`llm/quantize_awq.py`](llm/quantize_awq.py)); falls back to the community AWQ build if it fails |
 | `studio` | Backend environment, frontend build, workflow unit tests |
+| `director` | The Director agent: Codex CLI (pinned), `director-venv` (OpenCV/insightface metrics and faster-whisper speech-to-text workers) with their face and speech models, and the Codex `director` profile |
 | `services` | Installs and starts `openhigs-vllm`, `openhigs-comfyui`, `openhigs-studio` (systemd) and the nginx site |
 | `check` | [`scripts/healthcheck.sh`](scripts/healthcheck.sh) |
 
@@ -83,7 +84,7 @@ Run or skip individual steps:
 ```
 
 Everything is installed inside the repo folder (`ComfyUI/`, `weights/`, `llm/`, `logs/`, `studio/data/`,
-all gitignored), so you can clone it anywhere. Put the clone on a large disk.
+`director-venv/`, all gitignored; the Director keeps its run logs in `~/director` and its profile in `~/.codex`), so you can clone it anywhere. Put the clone on a large disk.
 
 ## Using it
 
@@ -164,6 +165,27 @@ The **Studio** tab (top bar, or `/#studio`) builds whole scenes out of H3 clips.
 Rough cost on an H100: about 6 min per 10 s clip at 25 steps with references; the estimate shown before
 rendering learns from finished takes.
 
+### Director agent
+
+The **Director** panel in the Studio runs an agent (Codex CLI with the studio's MCP tools; its working
+rules are in [`studio/backend/director/AGENTS.md`](studio/backend/director/AGENTS.md)) that takes a
+plain-language request ("a 30 s
+commercial for our snacks", "clip 1 and 2 don't match at the cut, fix it", "recreate the ad in my library
+for our product") and does the studio work itself: subjects and references, scenes, shots, film settings,
+briefs, joins, draft renders. It looks at its own frames, hears its own narration (local speech-to-text),
+scores scenes, iterates within the run's budget (GPU minutes, renders, review rounds) and asks when only
+the user can decide. Native-tier or multi-take renders, mastering and deletions need the user's approval.
+
+- **Models:** GPT-6.1 Sol (sees frames), Kimi K3.1 Pro and DeepSeek V4.1 Flash (frames described by the
+  local Qwen VL) need `AZURE_API_KEY` and `AZURE_OPENAI_BASE_URL`; the local Qwen 3.8 works without them.
+  Switch models between turns from the panel (e.g. when one is rate limited).
+- **Access:** every run gets a token scoped to its project and an allowlist of studio routes; Codex runs
+  with a read-only sandbox and no network, so the studio API is the only thing it can change.
+- **Reference videos:** it reads a library video's shot list, transcript (any language) and a video
+  model's breakdown of picture and sound (`GEMINI_API_KEY`; otherwise the local Qwen plus speech-to-text).
+- **QA harnesses:** `studio/backend/tests/qa_director.py` (five briefs) and `tests/qa_ads.py` (real ads
+  remade shot for shot, with a side-by-side report) run against the live studio; results go to `~/qa`.
+
 ### The LLM endpoint
 
 ```bash
@@ -208,6 +230,10 @@ If you need more room for ComfyUI, set `LLM_KV_DTYPE=fp8` and `LLM_GPU_UTIL=0.30
 | `STUDIO_PORT` | `8001` | Studio API (localhost) |
 | `SLEEP_LLM_DURING_UPSCALE` | `1` | Free vLLM's VRAM during upscales |
 | `HF_TOKEN` | empty | Optional, faster downloads |
+| `AZURE_API_KEY`, `AZURE_OPENAI_BASE_URL` | empty | Hosted Director models (GPT-6.1 Sol, Kimi, DeepSeek) |
+| `GEMINI_API_KEY` | empty | Optional; video review with sound for the Director and the brief writer |
+| `DIRECTOR_MODEL` | `gpt-6.1-sol` | The Director's default model |
+| `DIRECTOR_HOME` | `~/director` | Director workspaces and run logs |
 
 Re-run `./setup.sh --only services` after changing ports.
 
