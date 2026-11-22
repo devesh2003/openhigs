@@ -32,4 +32,6 @@ exec "$H3_ROOT/llm/vllm-venv/bin/vllm" serve "$MODEL_DIR" \
   --limit-mm-per-prompt "$MM_LIMIT" \
   --media-io-kwargs "{\"video\":{\"num_frames\":$VIDEO_FRAMES}}" \
   --reasoning-parser qwen3 \
+  --enable-auto-tool-choice \
+  --tool-call-parser qwen3_coder \
   --enable-prefix-caching
