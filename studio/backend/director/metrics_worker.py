@@ -22,7 +22,7 @@ import cv2
 import numpy as np
 
 FPS = 24
-SAMPLE_FPS = 4
+SAMPLE_FPS = 8
 FACE_MIN = 0.5
 
 
@@ -32,17 +32,18 @@ def _short(img: np.ndarray, side: int = 480) -> np.ndarray:
     return cv2.resize(img, (int(w * s), int(h * s)), interpolation=cv2.INTER_AREA)
 
 
-def sample(video: str, start: int, end: int) -> list[np.ndarray]:
+def sample(video: str, start: int, end: int) -> tuple[list[np.ndarray], list[int]]:
     cap = cv2.VideoCapture(video)
     step = max(1, FPS // SAMPLE_FPS)
-    out = []
+    out, fnums = [], []
     for f in range(start, max(start + 1, end), step):
         cap.set(cv2.CAP_PROP_POS_FRAMES, f)
         ok, img = cap.read()
         if ok:
             out.append(img)
+            fnums.append(f)
     cap.release()
-    return out
+    return out, fnums
 
 
 @lru_cache(maxsize=1)
@@ -83,21 +84,44 @@ def ref_embedding(paths: list[str]) -> np.ndarray | None:
 
 
 def take_metrics(t: dict) -> dict:
-    frames = sample(t["video"], int(t["keep_start"]), int(t["keep_end"]))
+    keep_start, keep_end = int(t["keep_start"]), int(t["keep_end"])
+    frames, fnums = sample(t["video"], keep_start, keep_end)
     if not frames:
         return {"error": "no frames could be read"}
     grey = [cv2.cvtColor(_short(f), cv2.COLOR_BGR2GRAY).astype(np.float32) for f in frames]
     sharp = [float(cv2.Laplacian(g, cv2.CV_32F).var()) for g in grey]
     means = [float(g.mean()) for g in grey]
     diffs = [float(np.abs(a - b).mean()) for a, b in zip(grey, grey[1:])] or [0.0]
+
+    # Detect brief flash-frame glitches / isolated jump spikes or sudden motion-blur drops inside the clip
+    med_sharp = float(np.median(sharp)) or 1.0
+    med_diff = float(np.median(diffs)) or 1.0
+    spike_candidates: list[tuple[float, float, str]] = []
+    for i in range(1, len(frames) - 1):
+        # Isolated flash/jump frame: high diff entering AND leaving, or extreme single-step jump
+        d_in, d_out = diffs[i - 1], diffs[i]
+        t_sec = round((fnums[i] - keep_start) / FPS, 2)
+        if d_in > max(32.0, med_diff * 3.5) and d_out > max(32.0, med_diff * 3.5):
+            spike_candidates.append((d_in + d_out, t_sec, "flash_jump"))
+        elif sharp[i] < med_sharp * 0.25 and sharp[i - 1] > med_sharp * 0.65 and sharp[i + 1] > med_sharp * 0.65:
+            spike_candidates.append((med_sharp / max(sharp[i], 1.0), t_sec, "blur_drop"))
+    spike_candidates.sort(key=lambda x: x[0], reverse=True)
+    spike_times: list[dict] = []
+    for _, ts, kind in spike_candidates:
+        if all(abs(ts - prev["t"]) >= 0.5 for prev in spike_times):
+            spike_times.append({"t": ts, "kind": kind})
+        if len(spike_times) >= 4:
+            break
+
     out = {
         "samples": len(frames),
-        "sharpness": round(float(np.median(sharp)), 1),
+        "sharpness": round(med_sharp, 1),
         "motion": round(float(np.mean(diffs)), 2),
         "frozen": round(sum(d < 0.6 for d in diffs) / len(diffs), 3),
         "black": round(sum(m < 12 for m in means) / len(means), 3),
         "flicker": round(float(np.mean([abs(a - b) for a, b in zip(means, means[1:])] or [0.0])), 2),
         "cutsInside": sum(d > 45 for d in diffs),
+        "spikes": spike_times,
     }
     chars = {}
     for handle, paths in (t.get("chars") or {}).items():
@@ -107,12 +131,12 @@ def take_metrics(t: dict) -> dict:
             continue
         per = []
         seen = 0
-        for f in frames[::2]:
+        for f in frames[::4]:
             fs = faces(f)
             if fs:
                 seen += 1
                 per.append(max(float(e @ ref) for e in fs))
-        chars[handle] = {"refFace": True, "faceRate": round(seen / max(1, len(frames[::2])), 3),
+        chars[handle] = {"refFace": True, "faceRate": round(seen / max(1, len(frames[::4])), 3),
                          "median": round(float(np.median(per)), 3) if per else None,
                          "p75": round(float(np.percentile(per, 75)), 3) if per else None,
                          "max": round(max(per), 3) if per else None}

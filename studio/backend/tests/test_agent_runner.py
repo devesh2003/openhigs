@@ -40,8 +40,8 @@ class RunnerTest(unittest.TestCase):
         self.runner = agent_runner.Runner(self.runs, self.svc, jobs, self.bus)
         self.spawned = []
 
-        async def fake_spawn(run, prompt, resume):
-            self.spawned.append((run["id"], prompt, resume))
+        async def fake_spawn(run, prompt, resume, said=None):
+            self.spawned.append((run["id"], prompt, resume, said))
             run.update(status="running")
             self.runs.save(run)
         self.runner._spawn = fake_spawn
@@ -88,10 +88,18 @@ class RunnerTest(unittest.TestCase):
         self.assertIn("master", self.runs.get(run["id"])["approvals"])
         self.assertIn("approved `master`", self.spawned[-1][1])
         self.assertTrue(self.spawned[-1][2])
+        self.assertEqual(self.spawned[-1][3], "yes")
         self.runs.update(run["id"], status="needs_user", question={"question": "Delete?", "confirm": "delete_scene:sc_1"})
-        asyncio.run(self.runner.answer(run["id"], "no", False))
+        asyncio.run(self.runner.answer(run["id"], "", False))
         self.assertNotIn("delete_scene:sc_1", self.runs.get(run["id"])["approvals"])
         self.assertIn("declined", self.spawned[-1][1])
+        self.assertEqual(self.spawned[-1][3], "Declined")
+
+    def test_exit_reason_says_why(self):
+        self.assertIn("code 1", agent_runner.exit_reason(1, []))
+        self.assertIn("model refused", agent_runner.exit_reason(1, ["noise", "Error: model refused"]))
+        self.assertIn("credentials", agent_runner.exit_reason(1, ["ERROR: 401 Unauthorized"]))
+        self.assertEqual(agent_runner.exit_reason(1, ["x"], "stream broke"), "stream broke")
 
     def test_one_active_run_per_project_and_recovery(self):
         with patch.object(director_profile, "install", lambda *a: None):

@@ -1,11 +1,10 @@
 import { useState } from 'react'
 import { ChevronLeft, ChevronRight, FolderPlus, Pencil, Plus, X } from 'lucide-react'
-import { DeleteButton } from '../components/JobControls'
 import { cn } from '../lib/utils'
-import { sec } from './lib'
+import { countOf, sec } from './lib'
 import type { Scene } from './types'
 import type { StudioApi } from './useStudio'
-import { Btn, inputCls, Select } from './ui'
+import { Btn, ConfirmDelete, inputCls, Select } from './ui'
 
 type SceneState = 'draft' | 'compiled' | 'rendering' | 'rendered' | 'cut' | 'error'
 
@@ -76,10 +75,12 @@ export function ProjectBar({
   studio,
   sceneId,
   onSelectScene,
+  onOpenProject,
 }: {
   studio: StudioApi
   sceneId: string | null
   onSelectScene: (id: string) => void
+  onOpenProject?: (pid: string | null) => void
 }) {
   const { bundle, projects } = studio
   const [creating, setCreating] = useState(false)
@@ -130,7 +131,7 @@ export function ProjectBar({
               className="w-56 font-medium max-lg:w-auto max-lg:flex-1"
               value={studio.projectId ?? ''}
               options={(projects ?? []).map((p) => ({ value: p.id, label: `${p.name} · ${p.scenes} scene${p.scenes === 1 ? '' : 's'}` }))}
-              onChange={(v) => studio.openProject(v || null)}
+              onChange={(v) => (onOpenProject ?? studio.openProject)(v || null)}
             />
             {bundle && (
               <Btn
@@ -150,7 +151,11 @@ export function ProjectBar({
             </Btn>
             {bundle && (
               <span className="ml-auto max-lg:ml-0 max-lg:[&>button]:h-10 max-lg:[&>button]:min-w-10">
-                <DeleteButton onConfirm={() => void studio.deleteProject(bundle.project.id)} />
+                <ConfirmDelete
+                  title={`Delete “${bundle.project.name}”?`}
+                  body={`Its ${countOf(bundle.scenes.length, 'scene')}, ${countOf(bundle.scenes.reduce((n, sc) => n + sc.clips.reduce((m, c) => m + c.takes.length, 0), 0), 'take')}, cuts, masters and cast are deleted for good. This cannot be undone.`}
+                  onConfirm={() => void studio.deleteProject(bundle.project.id)}
+                />
               </span>
             )}
           </>

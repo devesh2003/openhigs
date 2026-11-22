@@ -115,7 +115,7 @@ class ScopeTest(unittest.TestCase):
         self.assertEqual(r.json()["detail"]["confirm"], "takes:3")
 
     def test_budget_exhausted(self):
-        self.runs.update(self.run["id"], used={"gpuS": 0, "renders": 12, "iterations": 0})
+        self.runs.update(self.run["id"], used={"gpuS": 0, "renders": self.run["budgets"]["renders"], "iterations": 0})
         self.client.patch(f"/api/studio/scenes/{self.sid}", headers=self.h, json={
             "configOverrides": {"takes": 1, "output": {"tier": "draft"}, "sampling": {"quality": "fast"}}})
         r = self.client.post(f"/api/studio/scenes/{self.sid}/render", json={}, headers=self.h)

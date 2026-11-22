@@ -135,6 +135,12 @@ CONTINUOUS_RULES = """This scene is ONE CONTINUOUS TAKE. These rules override th
 - Beats last 4-8 s, never under 3 s.
 - Each beat's action opens in exactly the state the previous beat ended: same place, pose, wardrobe, props, light and time. Begin with how the previous beat left things, then move the action forward. The action only progresses; it never restarts or repeats an earlier moment.
 - One location, continuous time, no time jumps."""
+
+VERTICAL_MOBILE_RULES = """VERTICAL 9:16 MOBILE & INSTAGRAM REELS COMPOSITION RULES (NON-NEGOTIABLE):
+- Phone screens are tall (9:19.5) and aspect-fill crops ~10% off the left and right edges, while Instagram UI overlays cover the top 14%, bottom 28%, and right 14% of the frame.
+- PRODUCT PROPORTION & BREATHING ROOM: For product/pouch shots, use `medium` or `medium_wide` framing (NOT `close` or `extreme_close`) so a single pouch occupies roughly 35-55% of frame width with generous surrounding environment and clean negative space on all 4 sides. Never frame a pouch edge-to-edge filling the screen.
+- SAFE-ZONE TYPOGRAPHY: Every on-screen title or caption MUST sit comfortably inside the Instagram mobile safe zone (middle vertical band between 18% and 68% of frame height, max ~60-65% of frame width with generous left/right margins). NEVER place text at the very top edge, bottom edge, or full-width edge-to-edge, and NEVER let text overlap printed brand logos/wordmarks or people's faces.
+- POSITIVE PHRASING ONLY: Never mention banned objects/logos/text after "no" or "without" (e.g. never write "no OAVA logo" or "no fresh fruit"); describe only what IS in the frame."""
 CONTINUOUS_MIN_HOLD = 3.0
 CONTINUOUS_HOLD = 6.0
 CONTINUOUS_FRAMINGS = ("wide", "medium_wide", "medium", "medium_close", "close", "medium_close", "medium", "medium_wide")
@@ -414,7 +420,8 @@ QUOTES = str.maketrans({"\u2018": "'", "\u2019": "'", "\u201c": '"', "\u201d": '
 
 async def plan_scene(scene: dict[str, Any], look: dict[str, Any], subjects: list[dict[str, Any]],
                      audio: dict[str, Any], method: str, context: str = "", continuous: bool = False,
-                     motion: dict[str, Any] | None = None, motion_notes: str = "") -> dict[str, Any]:
+                     motion: dict[str, Any] | None = None, motion_notes: str = "",
+                     aspect: str = "") -> dict[str, Any]:
     """`look` is the scene's effective look with earlier project resolutions already applied.
     `continuous` plans one unbroken take: the shots are beats joined by camera moves, not cuts.
     `motion` (cine.motion.motion_plan) names motion videos the scene asks characters to perform and
@@ -425,6 +432,7 @@ async def plan_scene(scene: dict[str, Any], look: dict[str, Any], subjects: list
         raise PlanError("Write a scene prompt first.")
     context = scene_context(context, motion_notes if motion else "")
     relevant, auto_fields = relevant_subjects(scene, subjects), auto_look_fields(look)
+    extra_rules = VERTICAL_MOBILE_RULES if aspect == "9:16" else ""
     record = None
     if method == "llm":
         remote = settings.remote("planner")
@@ -432,7 +440,8 @@ async def plan_scene(scene: dict[str, Any], look: dict[str, Any], subjects: list
             from . import confidential
             raw, record = await confidential.plan(scene, look, relevant, audio, auto_fields, context, continuous, remote)
         else:
-            system, user, schema = planner_prompt(scene, look, relevant, audio, auto_fields, context, continuous)
+            system, user, schema = planner_prompt(scene, look, relevant, audio, auto_fields, context, continuous,
+                                                  extra_rules=extra_rules)
             raw = await chat_json(system, user, schema, name="shot_plan",
                                   thinking=settings.thinking("planner"), remote=remote)
     else:

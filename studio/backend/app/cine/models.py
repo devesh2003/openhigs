@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import copy
 import re
+import unicodedata
 from typing import Any
 
 FPS = 24
@@ -176,14 +177,18 @@ def validate_config(cfg: dict[str, Any]) -> dict[str, Any]:
     return cfg
 
 
+LINE_MARKERS = ("speaks", "narrates")
+
+
 def clean_handle(raw: str) -> str:
-    h = re.sub(r"[^a-z0-9_-]+", "-", (raw or "").strip().lstrip("@").lower()).strip("-_")[:32]
+    """Accents are transliterated ("émile" -> "emile"); other characters become "-"."""
+    ascii_ = unicodedata.normalize("NFKD", (raw or "").strip().lstrip("@")).encode("ascii", "ignore").decode()
+    h = re.sub(r"[^a-z0-9_-]+", "-", ascii_.lower()).strip("-_")[:32].strip("-_")
     if not HANDLE_RE.match(h or ""):
         raise ConfigError("Handles need a letter or digit first and only letters, digits, - or _.")
+    if h in LINE_MARKERS:
+        raise ConfigError(f"@{h} is reserved for locked lines (@{h}(\"...\")); pick another handle.")
     return h
-
-
-LINE_MARKERS = ("speaks", "narrates")
 
 
 def mentions(text: str) -> list[str]:

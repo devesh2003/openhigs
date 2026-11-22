@@ -41,7 +41,10 @@ def _mask_png(data_url: str) -> Image.Image:
     m = DATA_URL.match(data_url or "")
     if not m:
         raise ValidationError("Paint the area to replace first (the mask is missing).")
-    img = Image.open(io.BytesIO(base64.b64decode(m.group(2)))).convert("RGBA")
+    try:
+        img = Image.open(io.BytesIO(base64.b64decode(m.group(2)))).convert("RGBA")
+    except (ValueError, OSError):  # bad base64 or not an image (UnidentifiedImageError is an OSError)
+        raise ValidationError("The mask is not a readable PNG; repaint the area and try again.") from None
     # painted strokes are opaque on a transparent canvas; a plain black/white image works too
     alpha, lum = img.getchannel("A"), img.convert("L")
     mask = Image.eval(alpha if alpha.getextrema()[0] < 250 else lum, lambda v: 255 if v > 127 else 0)

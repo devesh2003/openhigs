@@ -46,6 +46,10 @@ class Conflict(Exception):
         self.message, self.custom = message, custom
 
 
+class Finished(Exception):
+    """A cancel of a take that already ended (a 409)."""
+
+
 class Stale(Exception):
     """A PATCH pinned to a version that someone else has since replaced (a 409)."""
 
@@ -70,6 +74,30 @@ def described(subjects: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Subjects with an empty descriptor take the vision model's description of their picture."""
     return [{**s, "descriptor": s["autoDescriptor"]} if not (s.get("descriptor") or "").strip() and s.get("autoDescriptor")
             else s for s in subjects]
+
+
+def _check_shot(i: int, s: Any) -> dict[str, Any]:
+    """Shape-checks one PATCHed shot so a malformed field is a 400 naming it, not a 500. A single
+    subject handle given as a string is taken as a one-item list."""
+    where = f"Shot {i + 1}"
+    if not isinstance(s, dict):
+        raise StudioError(f"{where} must be an object.")
+    s = dict(s)
+    try:
+        s["startS"] = float(s.get("startS") or 0)
+    except (TypeError, ValueError):
+        raise StudioError(f"{where}: startS must be a number of seconds.") from None
+    if s.get("camera") and not isinstance(s["camera"], dict):
+        raise StudioError(f"{where}: camera must be an object like {{\"lens\": \"50mm\"}}.")
+    if isinstance(s.get("subjects"), str):
+        s["subjects"] = [s["subjects"]] if s["subjects"].strip() else []
+    for key in ("subjects", "performance", "dialogue"):
+        if s.get(key) and not isinstance(s[key], list):
+            raise StudioError(f"{where}: {key} must be a list.")
+    for key in ("action", "sound"):
+        if s.get(key) is not None and not isinstance(s[key], str):
+            raise StudioError(f"{where}: {key} must be text.")
+    return s
 
 
 def _sig(*parts: Any) -> str:
@@ -552,6 +580,11 @@ class CineService:
         if body.get("lookOverrides") is not None:
             scene["lookOverrides"] = prune_overrides(deep_merge(scene.get("lookOverrides") or {},
                                                                 body["lookOverrides"]))
+        if body.get("typography") is not None:
+            plan = dict(scene.get("plan") or {})
+            plan["typography"] = str(body["typography"]).strip()
+            plan["edited"] = True
+            scene["plan"] = plan
         if body.get("shots") is not None:
             scene["shots"] = self._clean_shots(body["shots"], float(scene["durationS"]))
             if scene.get("plan"):
@@ -562,8 +595,8 @@ class CineService:
         framings = {o["id"] for o in lib["framing"]}
         movements = {o["id"] for o in lib["movement"]}
         out = []
-        for s in sorted(raw, key=lambda s: float(s.get("startS") or 0)):
-            start = 0.0 if not out else round(round(float(s.get("startS") or 0) * FPS) / FPS, 4)
+        for s in sorted((_check_shot(i, s) for i, s in enumerate(raw)), key=lambda s: s["startS"]):
+            start = 0.0 if not out else round(round(s["startS"] * FPS) / FPS, 4)
             if out and (start <= out[-1]["startS"] or start >= duration):
                 raise StudioError("Shot start times must increase and stay inside the scene.")
             cam = s.get("camera") or None
@@ -724,8 +757,10 @@ class CineService:
                     await self._describe_subjects(scene, subjects)
                 subjects = described(subjects)
                 motion_notes = await self._motion_notes(motion, subjects, uploads) if method == "llm" else ""
+                cfg_plan = resolve_config(project, scene)
                 result = await shotlib.plan_scene(scene, look, subjects, audio, method, context, continuous,
-                                                  motion=motion, motion_notes=motion_notes)
+                                                  motion=motion, motion_notes=motion_notes,
+                                                  aspect=cfg_plan["output"].get("aspect", ""))
             except (shotlib.PlanError, LLMError) as e:
                 raise StudioError(str(e)) from e
             scene = self.store.scene(sid)
@@ -1348,6 +1383,8 @@ class CineService:
 
     async def cancel_take(self, tid: str) -> dict[str, Any]:
         job, clip = self._take(tid)
+        if job.status not in ACTIVE:
+            raise Finished(f"This take already finished ({job.status}); there is nothing to cancel.")
         await self.jobs.cancel(job)
         self._release_cancelled(clip["id"])
         scene = self.store.scene(clip["scene_id"])

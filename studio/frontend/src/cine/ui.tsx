@@ -1,6 +1,7 @@
-import { useEffect, useState, type ButtonHTMLAttributes, type ReactNode } from 'react'
+import { useCallback, useEffect, useState, type ButtonHTMLAttributes, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { Loader2, RotateCcw, X } from 'lucide-react'
+import { DeleteButton } from '../components/JobControls'
 import { useModal } from '../components/ui'
 import { cn } from '../lib/utils'
 
@@ -233,7 +234,8 @@ export function TextField({
   disabled,
 }: {
   value: string
-  onCommit: (v: string) => void
+  /** A promise resolving to null/undefined means the save failed: the field goes back to `value`. */
+  onCommit: (v: string) => void | Promise<unknown>
   placeholder?: string
   ariaLabel: string
   multiline?: boolean
@@ -244,7 +246,9 @@ export function TextField({
   const [draft, setDraft] = useState(value)
   useEffect(() => setDraft(value), [value])
   const commit = () => {
-    if (draft !== value) onCommit(draft)
+    if (draft === value) return
+    const saved = onCommit(draft)
+    if (saved instanceof Promise) void saved.then((r) => r == null && setDraft(value))
   }
   if (multiline) {
     return (
@@ -396,6 +400,36 @@ export function ConfirmDialog({ request }: { request: ConfirmRequest }) {
         </div>
       </div>
     </div>
+  )
+}
+
+/** A confirm dialog on demand: `ask` resolves true when the user confirms; render `dialog` somewhere. */
+export function useConfirm(): [(req: Omit<ConfirmRequest, 'resolve'>) => Promise<boolean>, ReactNode] {
+  const [req, setReq] = useState<ConfirmRequest | null>(null)
+  const ask = useCallback(
+    (r: Omit<ConfirmRequest, 'resolve'>) =>
+      new Promise<boolean>((resolve) =>
+        setReq({
+          ...r,
+          resolve: (ok) => {
+            setReq(null)
+            resolve(ok)
+          },
+        }),
+      ),
+    [],
+  )
+  return [ask, req ? createPortal(<ConfirmDialog request={req} />, document.body) : null]
+}
+
+/** Two-step delete that then asks once more, saying what goes with it (projects and scenes). */
+export function ConfirmDelete({ title, body, onConfirm }: { title: string; body: ReactNode; onConfirm: () => void }) {
+  const [ask, dialog] = useConfirm()
+  return (
+    <>
+      <DeleteButton onConfirm={() => void ask({ title, body, confirmLabel: 'Delete' }).then((ok) => ok && onConfirm())} />
+      {dialog}
+    </>
   )
 }
 

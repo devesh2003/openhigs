@@ -204,7 +204,14 @@ function ExtendForm({
 }) {
   const [prompt, setPrompt] = useState('')
   const [seconds, setSeconds] = useState(8)
+  const [typed, setTyped] = useState<string | null>(null) // the Seconds box while typing; clamped on blur or submit
   const clampS = (s: number) => Math.min(EXTEND_MAX_S, Math.max(EXTEND_MIN_S, s))
+  const commitSeconds = () => {
+    const n = typed == null ? seconds : clampS(Number(typed) || seconds)
+    setTyped(null)
+    setSeconds(n)
+    return n
+  }
   if (sheet) {
     return (
       <form
@@ -247,7 +254,7 @@ function ExtendForm({
       className="animate-fade-in flex flex-wrap items-center gap-1.5 rounded-lg border border-violet-400/20 bg-violet-400/[0.05] p-1.5"
       onSubmit={(e) => {
         e.preventDefault()
-        onSubmit(prompt.trim(), seconds)
+        onSubmit(prompt.trim(), commitSeconds())
       }}
     >
       <span className="px-1 text-[11.5px] font-medium text-violet-200/90">{kind === 'sequel' ? 'Sequel' : 'Prequel'}</span>
@@ -265,8 +272,9 @@ function ExtendForm({
           min={5}
           max={15}
           step={0.5}
-          value={seconds}
-          onChange={(e) => setSeconds(clampS(Number(e.target.value) || EXTEND_MIN_S))}
+          value={typed ?? seconds}
+          onChange={(e) => setTyped(e.target.value)}
+          onBlur={commitSeconds}
           aria-label="Seconds"
           className={cn(inputCls, 'no-spin w-14 tabular-nums')}
         />

@@ -32,7 +32,7 @@ log = logging.getLogger("studio.agent_scope")
 TABLE = "agent_runs"
 HEADER = "x-agent-token"
 TERMINAL = ("resolved", "budget_exhausted", "blocked", "stopped", "error")
-DEFAULT_BUDGETS = {"gpuMinutes": 45.0, "renders": 12, "iterations": 6}
+DEFAULT_BUDGETS = {"gpuMinutes": 80.0, "renders": 20, "iterations": 10}
 DRAFT_TIERS = ("draft", "rough")
 AUDIT_LOG = config.DATA_DIR / "agent_audit.log"
 

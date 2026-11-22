@@ -1,18 +1,17 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { api } from '../api'
-import { useToast } from '../components/Toast'
-import { ACTIVE_STATUSES, directorApi, type DirectorModel, type DirectorRun, type RunEvent, type StartOptions } from './director'
+import { ACTIVE_STATUSES, directorApi, type DirectorModel, type DirectorRun, type NextTurn, type RunEvent, type StartOptions } from './director'
 
 const MAX_EVENTS = 600
 
 /** The project's latest Director run, its live event stream and the actions on it. */
 export function useDirector(projectId: string | null) {
-  const notify = useToast()
   const [run, setRun] = useState<DirectorRun | null>(null)
   const [events, setEvents] = useState<RunEvent[]>([])
   const [loading, setLoading] = useState(false)
   const [busy, setBusy] = useState<string | null>(null)
   const [models, setModels] = useState<DirectorModel[]>([])
+  const [error, setError] = useState<string | null>(null)
   const runRef = useRef<DirectorRun | null>(null)
   runRef.current = run
 
@@ -23,7 +22,10 @@ export function useDirector(projectId: string | null) {
   }, [])
 
   useEffect(() => {
-    directorApi.models().then(setModels).catch(() => undefined)
+    const refresh = () => void directorApi.models().then(setModels).catch(() => undefined)
+    refresh()
+    window.addEventListener('focus', refresh) // e.g. back from signing in with ChatGPT in another tab
+    return () => window.removeEventListener('focus', refresh)
   }, [])
 
   useEffect(() => {
@@ -54,7 +56,8 @@ export function useDirector(projectId: string | null) {
           return
         }
         setEvents((prev) => [...prev, ev].slice(-MAX_EVENTS))
-        if (ev.kind === 'result' || ev.kind === 'question' || ev.kind === 'review' || ev.kind === 'turn') {
+        // completed tool calls are where renders and reviews are charged to the budget meter
+        if (['result', 'question', 'review', 'turn'].includes(ev.kind) || (ev.kind === 'tool' && ev.status !== 'in_progress')) {
           void directorApi.get(msg.run_id, 1e9).then((r) => setRun(r.run)).catch(() => undefined)
         }
       },
@@ -65,18 +68,19 @@ export function useDirector(projectId: string | null) {
   const act = useCallback(
     async (key: string, fn: () => Promise<DirectorRun>) => {
       setBusy(key)
+      setError(null)
       try {
         const r = await fn()
         setRun(r)
         return r
       } catch (e) {
-        notify(e instanceof Error ? e.message : String(e), 'error')
+        setError(e instanceof Error ? e.message : String(e))
         return null
       } finally {
         setBusy(null)
       }
     },
-    [notify],
+    [],
   )
 
   const start = useCallback(
@@ -95,18 +99,22 @@ export function useDirector(projectId: string | null) {
     run,
     events,
     models,
+    /** The last action's failure, shown in the panel until the next action. */
+    error,
+    clearError: () => setError(null),
     loading,
     busy,
     active: !!run && ACTIVE_STATUSES.includes(run.status),
     start,
-    answer: (answer: string, approve?: boolean, model?: string) =>
-      rid ? act('answer', () => directorApi.answer(rid, answer, approve, model)) : null,
-    message: (text: string, model?: string) => (rid ? act('message', () => directorApi.message(rid, text, model)) : null),
+    answer: (answer: string, approve?: boolean, next?: NextTurn) =>
+      rid ? act('answer', () => directorApi.answer(rid, answer, approve, next)) : null,
+    message: (text: string, next?: NextTurn) => (rid ? act('message', () => directorApi.message(rid, text, next)) : null),
     stop: () => (rid ? act('stop', () => directorApi.stop(rid)) : null),
     setBudgets: (b: Partial<DirectorRun['budgets']>) => (rid ? act('budgets', () => directorApi.budgets(rid, b)) : null),
     newRun: () => {
       setRun(null)
       setEvents([])
+      setError(null)
     },
   }
 }

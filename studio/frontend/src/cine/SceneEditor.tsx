@@ -1,14 +1,13 @@
 import { useEffect, useRef, useState } from 'react'
 import { Clapperboard, ListOrdered, Loader2, Lock, Play, Quote, Wand2 } from 'lucide-react'
 import { LoraPicker } from '../components/Composer'
-import { DeleteButton } from '../components/JobControls'
 import { cn } from '../lib/utils'
 import type { CompileConflict } from './api'
-import { LOOK_LABEL, minutes, optionLabel, sec } from './lib'
+import { countOf, LOOK_LABEL, minutes, optionLabel, sec, unknownHandles } from './lib'
 import { SceneRawPromptsPanel } from './RawClipPrompts'
 import type { ConfidentialRecord, Continuity, LookField, ProjectBundle, Quality, Scene, StudioOptions } from './types'
 import type { StudioApi } from './useStudio'
-import { Btn, Notes, NumberField, Seg, TextField } from './ui'
+import { Btn, ConfirmDelete, Notes, NumberField, Seg, TextField, useConfirm } from './ui'
 
 const LOOK_FIELDS: LookField[] = ['director', 'genre', 'era', 'tempo', 'cameraBody', 'lens', 'aperture', 'lighting', 'palette']
 
@@ -22,6 +21,10 @@ export function autoResolutions(options: StudioOptions | null, bundle: ProjectBu
     value: optionLabel(options, f, resolved[f]),
   }))
 }
+
+/** Above either, Render asks first: one click can otherwise queue hours of GPU time. */
+const BIG_RENDER_S = 60 * 60
+const BIG_RENDER_JOBS = 20
 
 /** "Auto: 3 clips of 10.1 s" from the compiled clips. */
 export function clipSummary(scene: Scene, fps: number): string | null {
@@ -244,9 +247,12 @@ export function SceneEditor({
   const autos = bundle ? autoResolutions(options, bundle, scene) : []
   const subjects = bundle?.subjects ?? []
   const warnings = [...(scene.plan?.warnings ?? []), ...scene.warnings]
+  const unknown = bundle ? unknownHandles(prompt, subjects.map((s) => s.handle), scene.shots) : []
+  const [ask, confirmDialog] = useConfirm()
 
   return (
     <section className="rounded-xl border border-white/[0.07] bg-panel p-3 max-lg:p-2.5">
+      {confirmDialog}
       <div className="grid grid-cols-[minmax(0,1fr)_110px_auto] items-end gap-2 max-sm:grid-cols-[minmax(0,1fr)_88px_auto]">
         <div>
           <div className="mb-1 text-[11px] font-medium text-white/45">Title</div>
@@ -264,7 +270,11 @@ export function SceneEditor({
           />
         </div>
         <span className="flex max-lg:[&>button]:h-10 max-lg:[&>button]:min-w-10">
-          <DeleteButton onConfirm={() => void studio.deleteScene(scene.id)} />
+          <ConfirmDelete
+            title={`Delete scene “${scene.title || 'Untitled'}”?`}
+            body={`Its ${countOf(scene.clips.length, 'clip')}, ${countOf(scene.clips.reduce((n, c) => n + c.takes.length, 0), 'take')} and cuts are deleted for good. This cannot be undone.`}
+            onConfirm={() => void studio.deleteScene(scene.id)}
+          />
         </span>
       </div>
 
@@ -316,6 +326,12 @@ export function SceneEditor({
             Use @handle for subjects; put @speaks("exact words") right after a @handle for locked dialogue, and @narrates("exact words") for locked voice-over.
           </span>
         </div>
+        {unknown.length > 0 && (
+          <p role="status" className="mt-1 text-[11px] leading-snug text-amber-200/80 max-lg:text-[12.5px]">
+            No subject named {unknown.map((h) => `@${h}`).join(', ')}: {unknown.length === 1 ? 'it is' : 'they are'} left out of the briefs. Add{' '}
+            {unknown.length === 1 ? 'it' : 'them'} in Cast or fix the spelling.
+          </p>
+        )}
       </div>
 
       <ContinuitySetting
@@ -370,7 +386,20 @@ export function SceneEditor({
           busy={renderBusy}
           disabled={!scene.clips.length}
           title={scene.clips.length ? `≈ ${minutes(scene.estimateS)} of GPU time for un-rendered clips` : 'Compile first'}
-          onClick={() => void studio.renderScene(scene.id, { takes: scene.effective.config.takes })}
+          onClick={async () => {
+            const takes = scene.effective.config.takes
+            const jobs = scene.clips.filter((c) => !c.takes.length && (c.status === 'idle' || c.status === 'error')).length * takes
+            if (
+              (scene.estimateS > BIG_RENDER_S || jobs > BIG_RENDER_JOBS) &&
+              !(await ask({
+                title: `Queue ${countOf(jobs, 'render')}?`,
+                body: `This uses about ${minutes(scene.estimateS)} of GPU time (${countOf(takes, 'take')} of each un-rendered clip). Other renders wait behind it.`,
+                confirmLabel: 'Render',
+              }))
+            )
+              return
+            void studio.renderScene(scene.id, { takes })
+          }}
         >
           Render · {scene.effective.config.takes} take{scene.effective.config.takes === 1 ? '' : 's'}
         </Btn>

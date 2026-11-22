@@ -7,3 +7,4 @@ python-multipart==0.0.33
 pillow==13.0.0
 pydantic==2.14.3
 open-h3-ir==0.4.1
+PyJWT[crypto]==2.15.1

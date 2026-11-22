@@ -25,7 +25,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
-from . import agent_scope, config, director_profile
+from . import agent_scope, chatgpt_auth, config, director_profile
 
 log = logging.getLogger("studio.director")
 
@@ -34,6 +34,9 @@ AGENTS_MD = director_profile.DIRECTOR_DIR / "AGENTS.md"
 ACTIVE = ("starting", "running")
 EVENT_TAIL = 400
 SAVED_AT = re.compile(r"\(saved at ([^)]+)\)")
+# Tell the model pass-through (director_llm) which run a request is for and the run's route.
+RUN_HEADER = "x-director-run"
+ROUTE_HEADER = "x-director-route"
 
 
 def parse_final(text: str, run: dict[str, Any]) -> dict[str, Any] | None:
@@ -54,6 +57,24 @@ def parse_final(text: str, run: dict[str, Any]) -> dict[str, Any] | None:
     return {"status": "resolved" if passed else "needs_user", "summary": text[:4000], "changes": [],
             "open_issues": [] if passed else ["The model did not return its structured result; read its summary."],
             "question": ""}
+
+
+def _route(spec: dict[str, Any], route: str | None) -> str:
+    """The route a run takes for a model; the ChatGPT plan only while it is usable (it has no fallback)."""
+    route = route or director_profile.DEFAULT_ROUTE
+    try:
+        up = director_profile.upstream(spec, route)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    if up == "chatgpt" and (why := director_profile.unavailable(spec, route)):
+        raise HTTPException(400, f"{spec['label']} on the ChatGPT plan: {why}")
+    return route
+
+
+def route_label(run: dict[str, Any]) -> str:
+    spec = director_profile.model(run.get("model"))
+    route = run.get("route") or director_profile.DEFAULT_ROUTE
+    return f"{spec['label']} ({director_profile.ROUTES[route]})" if route in spec.get("routes", ()) else spec["label"]
 
 
 def first_prompt(run: dict[str, Any]) -> str:
@@ -77,6 +98,7 @@ class Runner:
         self.tasks: dict[str, asyncio.Task] = {}
         self._watch_pending: set[str] = set()
         self._tokens: dict[str, str] = {}
+        self._plan_notices: dict[str, str] = {}
         jobs.listeners.append(self.on_job_finished)
 
     def recover(self) -> None:
@@ -142,7 +164,9 @@ class Runner:
                "-o", str(agent_scope.run_dir(run) / "final.json")]
         provider = run.get("provider") or "studio_azure"  # runs from before the shared provider stay on theirs
         cmd += director_profile.model_overrides(run.get("model"), provider)
-        cmd += ["-c", f'model_providers.studio_llm.base_url="http://127.0.0.1:{config.STUDIO_PORT}/api/director-llm/v1"']
+        cmd += ["-c", f'model_providers.studio_llm.base_url="http://127.0.0.1:{config.STUDIO_PORT}/api/director-llm/v1"',
+                "-c", f'model_providers.studio_llm.http_headers.{RUN_HEADER}="{run["id"]}"',
+                "-c", f'model_providers.studio_llm.http_headers.{ROUTE_HEADER}="{run.get("route") or director_profile.DEFAULT_ROUTE}"']
         return cmd + (["resume", run["threadId"], prompt] if resume else [prompt])
 
     # ------------------------------------------------------------ lifecycle
@@ -152,25 +176,33 @@ class Runner:
 
     async def start(self, pid: str, goal: str, budgets: dict[str, Any] | None = None, watch: bool = False,
                     approvals: list[str] | None = None, model: str | None = None,
-                    every_minutes: float | None = None) -> dict[str, Any]:
+                    every_minutes: float | None = None, route: str | None = None) -> dict[str, Any]:
         self.svc.store.project(pid)
         if self.active(pid):
             raise HTTPException(409, "A Director run is already working on this project; stop it or answer it first.")
         try:
-            model = director_profile.model(model)["id"]
+            spec = director_profile.model(model)
         except ValueError as e:
             raise HTTPException(400, str(e))
+        route = _route(spec, route)
         director_profile.install()
+        for old in self.runs.of_project(pid):
+            if old["status"] == "needs_user":   # its question would otherwise wait forever
+                old.update(status="stopped", question=None)
+                self.runs.save(old)
+                self.emit(old, {"kind": "result", "status": "stopped",
+                                "result": {"summary": "Replaced by a new goal; its question was dropped."}})
         run, token = self.runs.create(pid, goal.strip(), budgets)
-        run.update(watch=watch, approvals=list(approvals or []), model=model, everyMinutes=every_minutes,
-                   provider=director_profile.PROVIDER)
+        run.update(watch=watch, approvals=list(approvals or []), model=spec["id"], route=route,
+                   everyMinutes=every_minutes, provider=director_profile.PROVIDER)
         self.runs.save(run)
         self._tokens[run["id"]] = token
         self.write_project_md(run)
-        await self._spawn(run, first_prompt(run), resume=False)
+        await self._spawn(run, first_prompt(run), resume=False, said=run["goal"])
         return self.public(self.runs.get(run["id"]))
 
-    async def _spawn(self, run: dict[str, Any], prompt: str, resume: bool) -> None:
+    async def _spawn(self, run: dict[str, Any], prompt: str, resume: bool, said: str | None = None) -> None:
+        """`said` is what the user typed, shown in the panel instead of the prompt built around it."""
         token = self._tokens.get(run["id"])
         if token is None:  # after a restart: issue a fresh token for the same run
             import secrets
@@ -178,8 +210,11 @@ class Runner:
             run["tokenHash"] = agent_scope.token_hash(token)
             self._tokens[run["id"]] = token
         run.update(status="running", question=None, turns=int(run.get("turns") or 0) + 1)
+        run.pop("resumeOnRenders", None)
+        run.pop("planError", None)
+        self._plan_notices.pop(run["id"], None)
         self.runs.save(run)
-        self.emit(run, {"kind": "turn", "text": prompt, "resume": resume})
+        self.emit(run, {"kind": "turn", "text": prompt, "resume": resume, **({"said": said} if said is not None else {})})
         (agent_scope.run_dir(run) / "final.json").unlink(missing_ok=True)
         try:
             proc = await asyncio.create_subprocess_exec(
@@ -195,6 +230,7 @@ class Runner:
 
     async def _pump(self, rid: str, proc: asyncio.subprocess.Process) -> None:
         stderr_tail: list[str] = []
+        last_error = ""
 
         async def read_err() -> None:
             async for line in proc.stderr:  # type: ignore[union-attr]
@@ -217,13 +253,15 @@ class Runner:
                 self.runs.update(rid, threadId=ev["thread_id"])
             compact = compact_event(ev, run)
             if compact:
+                if compact["kind"] == "error":
+                    last_error = compact["text"]
                 self.emit(run, compact)
         code = await proc.wait()
         await err_task
         self.procs.pop(rid, None)
-        self._finish(rid, code, stderr_tail)
+        self._finish(rid, code, stderr_tail, last_error)
 
-    def _finish(self, rid: str, code: int, stderr_tail: list[str]) -> None:
+    def _finish(self, rid: str, code: int, stderr_tail: list[str], last_error: str = "") -> None:
         run = self.runs.get(rid)
         if run is None or run["status"] == "stopped":
             return
@@ -233,11 +271,12 @@ class Runner:
         except OSError:
             result = None
         if result is None:
-            msg = " | ".join(stderr_tail[-5:]) or f"codex exited with code {code}"
-            if re.search(r"rate limit|429|too many requests", msg, re.I):
-                label = director_profile.model(run.get("model"))["label"]
-                msg = (f"{label} is rate limited. Pick another model and send a message to continue where it "
-                       f"left off. ({msg[:300]})")
+            msg = exit_reason(code, stderr_tail, last_error)
+            if run.get("planError"):
+                msg = run["planError"]
+            elif re.search(r"rate limit|429|too many requests", msg, re.I):
+                msg = (f"{route_label(run)} is rate limited. Pick another model or route and send a message to "
+                       f"continue where it left off. ({msg[:300]})")
             self.runs.update(rid, status="error", result={"status": "error", "summary": msg[:1000]})
             self.emit(run, {"kind": "error", "text": msg[:1000]})
             return
@@ -248,52 +287,94 @@ class Runner:
             run["question"] = {"question": result.get("question") or result.get("summary"), "options": [],
                                "confirm": None, "wantsUpload": False, "at": time.time()}
         run.update(status=status, result=result)
+        if status == "blocked" and any(j and j.status in ("queued", "running")
+                                       for j in map(self.jobs.jobs.get, run.get("takes") or [])):
+            run["resumeOnRenders"] = True
         self.runs.save(run)
         self.emit(run, {"kind": "result", "status": status, "result": result, "question": run.get("question")})
+        if run.get("resumeOnRenders"):
+            self.emit(run, {"kind": "note", "text": "Its renders are still in the GPU queue; the Director picks up "
+                                                    "again when they finish."})
 
-    def _switch_model(self, run: dict[str, Any], model: str | None) -> None:
-        """A later turn may run on another model (e.g. when the current one is rate limited)."""
-        if not model or model == (run.get("model") or director_profile.DEFAULT_MODEL):
+    def _switch(self, run: dict[str, Any], model: str | None, route: str | None = None) -> None:
+        """A later turn may run on another model or route (e.g. when the current one is rate limited or the
+        ChatGPT plan is out of usage)."""
+        cur_model = run.get("model") or director_profile.DEFAULT_MODEL
+        cur_route = run.get("route") or director_profile.DEFAULT_ROUTE
+        if (not model or model == cur_model) and (not route or route == cur_route):
             return
         try:
-            spec = director_profile.model(model)
+            spec = director_profile.model(model or cur_model)
         except ValueError as e:
             raise HTTPException(400, str(e))
         if (run.get("provider") or "studio_azure") != director_profile.PROVIDER:
             raise HTTPException(400, "This run started before model switching existed; start a new goal to use "
                                      "another model.")
-        run["model"] = spec["id"]
-        self.emit(run, {"kind": "note", "text": f"Model switched to {spec['label']} for the next turns."})
+        if not route and cur_route not in spec.get("routes", (director_profile.DEFAULT_ROUTE,)):
+            route = director_profile.DEFAULT_ROUTE   # the new model has no such route
+        run["model"], run["route"] = spec["id"], _route(spec, route or cur_route)
+        self.emit(run, {"kind": "note", "text": f"Switched to {route_label(run)} for the next turns."})
 
-    async def answer(self, rid: str, answer: str, approve: bool | None, model: str | None = None) -> dict[str, Any]:
+    def plan_failed(self, rid: str, message: str) -> None:
+        """The ChatGPT plan failed one of this run's requests (director_llm): the turn fails with this
+        message rather than Codex's, and the panel says so right away."""
+        run = self.runs.get(rid)
+        if run is None:
+            return
+        run["planError"] = message
+        self.runs.save(run)
+        if self._plan_notices.get(rid) != message:
+            self._plan_notices[rid] = message
+            self.emit(run, {"kind": "notice", "text": message})
+
+    async def answer(self, rid: str, answer: str, approve: bool | None, model: str | None = None,
+                     route: str | None = None) -> dict[str, Any]:
         run = self._get(rid)
         if run["status"] in ACTIVE:
             raise HTTPException(409, "The run is still working.")
         if not run.get("threadId"):
             raise HTTPException(400, "This run has no Codex session to resume.")
-        self._switch_model(run, model)
+        self._switch(run, model, route)
         q = run.get("question") or {}
         note = ""
         if q.get("confirm") and approve is not None:
             if approve:
-                run["approvals"] = list(dict.fromkeys((run.get("approvals") or []) + [q["confirm"]]))
-                note = f"\n\nThe user approved `{q['confirm']}`; retry that action now."
+                key = str(q["confirm"])
+                run["approvals"] = list(dict.fromkeys((run.get("approvals") or []) + [key]))
+                if key.startswith("budget:"):
+                    # Parse budget:gpuMinutes=90,iterations=10,renders=20 and apply immediately
+                    b = dict(run.get("budgets") or {})
+                    for pair in key[len("budget:"):].split(","):
+                        if "=" in pair:
+                            k, v = pair.split("=", 1)
+                            k = k.strip()
+                            if k in ("gpuMinutes", "renders", "iterations"):
+                                try:
+                                    val = float(v) if k == "gpuMinutes" else int(float(v))
+                                    b[k] = max(b.get(k, 0), val)
+                                except ValueError:
+                                    pass
+                    run["budgets"] = b
+                    note = f"\n\nThe user approved `{key}`; budgets are now {json.dumps(b)}. Continue now."
+                else:
+                    note = f"\n\nThe user approved `{key}`; retry that action now."
             else:
                 note = f"\n\nThe user declined `{q['confirm']}`; do not retry it, find another way or finish."
         self.runs.save(run)
         prompt = f"The user answered your question ({q.get('question') or 'last turn'}):\n{answer.strip() or '(no text)'}{note}"
-        await self._spawn(run, prompt, resume=True)
+        said = answer.strip() or ({True: "Approved", False: "Declined"}.get(approve) if q.get("confirm") else "") or "(no text)"
+        await self._spawn(run, prompt, resume=True, said=said)
         return self.public(self.runs.get(rid))
 
-    async def message(self, rid: str, text: str, model: str | None = None) -> dict[str, Any]:
+    async def message(self, rid: str, text: str, model: str | None = None, route: str | None = None) -> dict[str, Any]:
         run = self._get(rid)
         if run["status"] in ACTIVE:
             raise HTTPException(409, "The run is still working; stop it first or wait.")
         if not run.get("threadId"):
             raise HTTPException(400, "This run has no Codex session to resume.")
-        self._switch_model(run, model)
+        self._switch(run, model, route)
         self.runs.save(run)
-        await self._spawn(run, f"New instruction from the user: {text.strip()}", resume=True)
+        await self._spawn(run, f"New instruction from the user: {text.strip()}", resume=True, said=text.strip())
         return self.public(self.runs.get(rid))
 
     async def stop(self, rid: str) -> dict[str, Any]:
@@ -335,7 +416,8 @@ class Runner:
             return
         pid = x.get("project_id")
         for run in self.runs.of_project(pid)[:1]:
-            if not run.get("watch") or run["status"] in ACTIVE + ("stopped", "needs_user") or not run.get("threadId"):
+            if not (run.get("watch") or run.get("resumeOnRenders")) or run["status"] in ACTIVE + ("stopped", "needs_user") \
+                    or not run.get("threadId"):
                 continue
             if any((j.extra or {}).get("project_id") == pid and j.status in ("queued", "running")
                    for j in self.jobs.jobs.values()):
@@ -350,6 +432,7 @@ class Runner:
         run = self.runs.get(rid)
         if not run or run["status"] in ACTIVE + ("stopped", "needs_user"):
             return
+        run.pop("resumeOnRenders", None)
         await self._spawn(run, "Renders in this project just finished. Look at the new takes and the cuts they touch, "
                                "record a review, and keep iterating on the goal if anything is off.", resume=True)
 
@@ -380,6 +463,22 @@ class Runner:
 
     def public(self, run: dict[str, Any]) -> dict[str, Any]:
         return {k: v for k, v in run.items() if k != "tokenHash"}
+
+
+def exit_reason(code: int, stderr_tail: list[str], last_error: str = "") -> str:
+    """Why a Codex turn ended without a result, in words the user can act on."""
+    errors = [ln for ln in stderr_tail if re.search(r"\berror\b|failed|denied|unauthori[sz]ed|refused", ln, re.I)]
+    detail = last_error or " | ".join((errors or stderr_tail)[-3:])
+    hint = ""
+    if re.search(r"401|unauthori[sz]ed|api key|login", detail, re.I):
+        hint = "The model provider refused the credentials; check the LLM settings. "
+    elif re.search(r"config|toml|profile", detail, re.I):
+        hint = "Codex could not load its Director configuration. "
+    elif re.search(r"connect|unreachable|timed? ?out|stream disconnected", detail, re.I):
+        hint = "The model endpoint could not be reached; send a message to retry. "
+    if not detail:
+        return f"The Director stopped unexpectedly (codex exited with code {code}); send a message to retry."
+    return f"{hint}{detail}"
 
 
 def _file_url(run: dict[str, Any], path: str) -> str | None:
@@ -453,12 +552,19 @@ def local_only(request: Request) -> None:
         raise HTTPException(403, "not available to the Director")
 
 
+class BudgetBody(BaseModel):
+    gpuMinutes: float | None = Field(default=None, gt=0, le=600)
+    renders: int | None = Field(default=None, gt=0, le=200)
+    iterations: int | None = Field(default=None, gt=0, le=50)
+
+
 class StartBody(BaseModel):
     goal: str = Field(min_length=3, max_length=8000)
-    budgets: dict[str, float] | None = None
+    budgets: BudgetBody | None = None
     watch: bool = False
     approvals: list[str] = []
     model: str | None = None
+    route: str | None = None   # director_profile.ROUTES, for models with routes
     everyMinutes: float | None = Field(default=None, ge=5, le=1440)
 
 
@@ -466,17 +572,13 @@ class AnswerBody(BaseModel):
     answer: str = ""
     approve: bool | None = None
     model: str | None = None
+    route: str | None = None
 
 
 class MessageBody(BaseModel):
     text: str = Field(min_length=1, max_length=8000)
     model: str | None = None
-
-
-class BudgetBody(BaseModel):
-    gpuMinutes: float | None = Field(default=None, gt=0, le=600)
-    renders: int | None = Field(default=None, gt=0, le=200)
-    iterations: int | None = Field(default=None, gt=0, le=50)
+    route: str | None = None
 
 
 class ApproveBody(BaseModel):
@@ -486,6 +588,7 @@ class ApproveBody(BaseModel):
 @router.get("/director/models")
 async def director_models(request: Request):
     local_only(request)
+    await chatgpt_auth.models()   # the signed-in account's catalog decides which models the plan route offers
     return {"models": director_profile.available_models()}
 
 
@@ -499,8 +602,9 @@ async def list_runs(pid: str, request: Request):
 async def start_run(pid: str, body: StartBody, request: Request):
     local_only(request)
     try:
-        return await runner().start(pid, body.goal, body.budgets, body.watch, body.approvals, body.model,
-                                    body.everyMinutes)
+        budgets = body.budgets.model_dump(exclude_none=True) if body.budgets else None
+        return await runner().start(pid, body.goal, budgets, body.watch, body.approvals, body.model,
+                                    body.everyMinutes, body.route)
     except KeyError:
         raise HTTPException(404, f"Project {pid} not found")
 
@@ -515,13 +619,13 @@ async def get_run(rid: str, request: Request, after: int = 0):
 @router.post("/director/runs/{rid}/answer")
 async def answer_run(rid: str, body: AnswerBody, request: Request):
     local_only(request)
-    return await runner().answer(rid, body.answer, body.approve, body.model)
+    return await runner().answer(rid, body.answer, body.approve, body.model, body.route)
 
 
 @router.post("/director/runs/{rid}/message")
 async def message_run(rid: str, body: MessageBody, request: Request):
     local_only(request)
-    return await runner().message(rid, body.text, body.model)
+    return await runner().message(rid, body.text, body.model, body.route)
 
 
 @router.post("/director/runs/{rid}/stop")
@@ -565,10 +669,12 @@ async def terminal_token(pid: str, body: StartBody, request: Request):
         raise HTTPException(403, "agent tokens are issued to local requests only")
     rn = runner()
     rn.svc.store.project(pid)
+    spec = director_profile.model(body.model)
+    route = _route(spec, body.route)
     director_profile.install()
     run, token = rn.runs.create(pid, body.goal, body.budgets)
     run.update(status="running", approvals=list(body.approvals), provider=director_profile.PROVIDER,
-               model=director_profile.model(body.model)["id"])
+               model=spec["id"], route=route)
     rn.runs.save(run)
     rn.write_project_md(run)
     env = rn.env(run, token)

@@ -24,7 +24,7 @@ export H3IR_LLM_KEY H3IR_LLM_URL="${H3IR_LLM_URL:-http://127.0.0.1:8000/v1}" H3I
 args=(
   --listen 127.0.0.1
   --port 8188
-  --reserve-vram 2
+  --reserve-vram 5
   # PyTorch SDPA (FlashAttention-2 kernels on Hopper for bf16); sageattention / flash-attn are not installed.
   --use-pytorch-cross-attention
   --preview-method none

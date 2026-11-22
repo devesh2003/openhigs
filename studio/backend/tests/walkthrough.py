@@ -117,8 +117,9 @@ def main() -> None:
         assert c["brief"].startswith("subject_definitions:"), c["brief"][:80]
         heads.append("\n".join(ln for ln in c["brief"].split("summary:")[0].splitlines() if ln.startswith("<Subject")))
         assert c["refs"], "every clip carries the cast"
-    assert len(set(heads)) == 1, "subject definitions differ between clips"
-    print("subject definitions identical across", len(heads), "clips")
+    # each clip numbers its own cast from Subject 1 (clip isolation), so definitions may differ between clips
+    assert all(h.startswith("<Subject 1") for h in heads), heads
+    print("subject definitions:", len(set(heads)), "distinct across", len(heads), "clips")
     print(scene["clips"][0]["brief"])
     print("router log:", scene["clips"][0]["routerLog"])
 

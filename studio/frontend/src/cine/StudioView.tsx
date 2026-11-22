@@ -146,6 +146,33 @@ export function StudioView({ active, onPickAssets }: { active: boolean; onPickAs
     [scene],
   )
 
+  /** Runs `go` (switching scene or project) once unsaved shot-list edits are dealt with. */
+  const leaveShots = useCallback(
+    (go: () => void) => {
+      if (!shotsDirty) return go()
+      setConfirm({
+        title: 'Discard unsaved shot edits?',
+        body: <p>The shot list has changes you have not saved. Switching now throws them away.</p>,
+        confirmLabel: 'Discard and switch',
+        resolve: (ok) => {
+          setConfirm(null)
+          if (ok) {
+            setShotsDirty(false)
+            go()
+          }
+        },
+      })
+    },
+    [shotsDirty],
+  )
+
+  useEffect(() => {
+    if (!shotsDirty) return
+    const warn = (e: BeforeUnloadEvent) => e.preventDefault()
+    window.addEventListener('beforeunload', warn)
+    return () => window.removeEventListener('beforeunload', warn)
+  }, [shotsDirty])
+
   let center: ReactNode
   if (projects === null) {
     center = studio.projectsError ? (
@@ -177,7 +204,12 @@ export function StudioView({ active, onPickAssets }: { active: boolean; onPickAs
     center = (
       <>
         <div className={only('scene')}>
-          <ProjectBar studio={studio} sceneId={scene?.id ?? null} onSelectScene={setSceneId} />
+          <ProjectBar
+            studio={studio}
+            sceneId={scene?.id ?? null}
+            onSelectScene={(id) => id !== scene?.id && leaveShots(() => setSceneId(id))}
+            onOpenProject={(pid) => leaveShots(() => studio.openProject(pid))}
+          />
         </div>
         {studio.optionsError && (
           <p className={cn('rounded-lg border border-amber-400/20 bg-amber-400/[0.06] px-2.5 py-1.5 text-[11.5px] text-amber-100/85', only('scene'))}>

@@ -29,15 +29,19 @@ log = logging.getLogger("studio.cine.frames")
 router = APIRouter(prefix="/api/studio")
 _frames: Frames | None = None
 _service: CineService | None = None
-REVIEW_MODEL = config.env("DIRECTOR_VIDEO_MODEL", "gemini-3.8-flash")
 
 REVIEW_SYSTEM = (
-    "You review one rendered clip of an AI-generated film for its director. Watch the whole clip and listen to "
-    "its audio. Answer the director's question first, concretely, with timestamps (seconds from the clip start). "
-    "Then list problems you notice: continuity breaks inside the clip, subjects or props that change shape, "
-    "count, colour or label; garbled or misspelt on-screen text (quote what is actually written); spoken or "
-    "narrated lines (quote them as heard, say if any expected line is missing or cut off); unwanted objects; "
-    "anatomy or motion glitches. Be specific and brief; do not praise."
+    "You review one rendered clip of an AI-generated film for its director. Watch the whole clip carefully and "
+    "use the supplied speech transcript + deterministic audio analysis (loudness, beat/foley onsets, cut sync, "
+    "quiet tail, speech-vs-music balance). Answer the director's question first, concretely, with timestamps "
+    "(seconds from the clip start). Then list EVERY problem you notice: brief flash frames or discontinuity "
+    "glitches; oversized edge-to-edge products or cramped framing (on 9:16 vertical video, hero products need "
+    "breathing room and titles must stay inside the Instagram mobile safe zone, never touching top/bottom/side "
+    "edges or overlapping printed logos/faces); subjects or props that change shape, count, colour or label; "
+    "garbled or misspelt on-screen text or hallucinated footers (quote what is actually written); spoken or "
+    "narrated lines (quote them as heard, flag any missing/cut-off/hallucinated speech); unwanted objects; "
+    "hand/finger anatomy, grip or motion glitches; fresh/wet fruit where dry porous fruit is expected. "
+    "Be specific and brief; do not praise."
 )
 
 
@@ -430,39 +434,39 @@ async def _proxy(video: Path, s: float, e: float, with_audio: bool, fps: int, ds
 
 
 async def _watch(video: Path, s: float, e: float, question: str, system: str, work: Path,
-                 any_language: bool = False) -> dict[str, Any]:
-    """A video model watches (and with Gemini, hears) [s, e] of a video and answers; the local fallback
-    gets a speech-to-text transcript instead of the audio."""
+                 any_language: bool = False, cut_times: list[float] | None = None,
+                 base: tuple[Path, str] | None = None, tag: str = "") -> dict[str, Any]:
+    """Local video + deterministic audio review (no Gemini/Flash models): runs local Qwen VL on video frames,
+    faster-whisper for exact speech timestamps, and audio_worker for loudness, beat/foley onset alignment,
+    speech-vs-music balance, quiet-tail check, and a visual audio timeline image."""
     work.mkdir(parents=True, exist_ok=True)
     question = f"{question}\n\nThe video is {e - s:.2f} s long."
-    ids = [REVIEW_MODEL] + [m["id"] for m in config.REMOTE_MODELS if m.get("video") and m["id"] != REVIEW_MODEL]
-    targets = [t for t in (settings.target(i, "analysis") for i in ids) if t and t["provider"] == "gemini"]
     try:
-        if targets and not config.MOCK:
-            proxy = await _proxy(video, s, e, True, 12, work / "gemini.mp4")
-            parts = [{"inline_data": {"mime_type": "video/mp4", "data": base64.b64encode(proxy.read_bytes()).decode()}},
-                     {"text": question}]
-            from .evaluate import _gemini_once
-            for attempt in range(2):  # Gemini answers 503 under load for minutes at a time; one more pass later
-                for target in targets:
-                    try:
-                        text = await _gemini_once(target, system, parts, timeout=180.0)
-                        return {"model": target["label"], "heardAudio": True, "answer": text}
-                    except hosted.HostedError as err:
-                        log.warning("%s could not watch %s (%s)", target["label"], video.name, err)
-                if attempt == 0:
-                    await asyncio.sleep(20)
-        proxy = await _proxy(video, s, e, False, 4, work / "local.mp4")
+        proxy = await _proxy(video, s, e, False, 6, work / "local.mp4")
         url = "data:video/mp4;base64," + base64.b64encode(proxy.read_bytes()).decode()
-        from .evaluate import transcribe
+        from .evaluate import analyze_audio, transcribe
         heard = await transcribe(video, s, e, any_language=any_language)
         segs = heard.get("english") or heard.get("segments") or []
-        spoken = " / ".join(f"[{x['start']:.1f}s] {x['text']}" for x in segs) or "(no speech)"
-        text = await local_chat([{"type": "video_url", "video_url": {"url": url}}, {"type": "text", "text": (
-            f"{question}\n\nSpeech heard in the video (speech-to-text): {spoken}")}],
-            system + " You cannot hear the audio yourself; a transcript of the speech is given.", 1600, 600)
-        return {"model": config.LLM_MODEL or "local", "heardAudio": False, "transcript": heard.get("segments"),
-                "answer": text}
+        spoken = " / ".join(f"[{x['start']:.2f}-{x['end']:.2f}s] {x['text']}" for x in segs) or "(no speech)"
+        timeline_path = (base[0] / f"audio_{tag or video.stem}.png") if base else None
+        audio_info = await analyze_audio(video, s, e, cut_times=cut_times, segments=segs, out_image=timeline_path)
+        audio_summary = json.dumps({k: v for k, v in audio_info.items() if k not in ("onsetTimes", "timelineImage")}, ensure_ascii=False)
+        text = await local_chat(
+            [{"type": "video_url", "video_url": {"url": url}}, {"type": "text", "text": (
+                f"{question}\n\nSpeech heard (faster-whisper): {spoken}\n"
+                f"Measured audio metrics (local analyzer): {audio_summary}")}],
+            system, 1600, 600,
+        )
+        out: dict[str, Any] = {
+            "model": f"{config.LLM_MODEL or 'local'} + local-audio-analyzer",
+            "heardAudio": bool(audio_info.get("hasAudio")),
+            "audioAnalysis": audio_info,
+            "transcript": heard.get("segments"),
+            "answer": text,
+        }
+        if base and timeline_path and timeline_path.exists():
+            out["audioTimeline"] = file(timeline_path, base, f"Audio waveform, beat/foley onsets, cuts & speech ({e - s:.1f}s)")
+        return out
     except media.MediaError as err:
         raise HTTPException(500, f"ffmpeg: {err}")
     finally:
@@ -472,15 +476,21 @@ async def _watch(video: Path, s: float, e: float, question: str, system: str, wo
 
 @router.post("/takes/{tid}/review-video")
 async def review_video(tid: str, body: ReviewBody, request: Request):
-    """A video model watches (and with Gemini, hears) the take's kept window and answers."""
+    """Watch the take's kept window with local Qwen VL and inspect its audio with local speech + onset analysis."""
     try:
         view = frames().view(tid)
     except FrameError as e:
         raise HTTPException(400, str(e))
     except NotFound as e:
         raise HTTPException(404, str(e).strip("'\""))
+    clip = view.clip
+    clip_start = float(clip.get("startS") or 0.0)
+    cut_times = [round(float(sh.get("startS") or 0.0) - clip_start, 2)
+                 for sh in (clip.get("shots") or [])[1:]
+                 if float(sh.get("startS") or 0.0) - clip_start > 0.2]
+    base = out_dir(request)
     return await _watch(view.video, view.keep_start / FPS, view.keep_end / FPS, body.question, REVIEW_SYSTEM,
-                        config.WORK_DIR / f"review_{tid}")
+                        config.WORK_DIR / f"review_{tid}", cut_times=cut_times, base=base, tag=tid)
 
 
 class AssetReviewBody(BaseModel):

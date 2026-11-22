@@ -489,13 +489,15 @@ function RefsTab({ studio, clip }: { studio: StudioApi; clip: Clip | null }) {
                   {r.role} · {r.name}
                 </div>
               </div>
-              <Select
-                ariaLabel={`Retention for ${r.label}`}
-                className="w-[132px] text-[11px] max-lg:w-[150px]"
-                value={r.retention}
-                options={markers.map((m) => ({ value: m, label: retentionLabel(m) }))}
-                onChange={(m) => void studio.patchClip(clip.id, { retention: { [r.upload_id]: m as Retention } }, `refs:${clip.id}`)}
-              />
+              <div className="w-[132px] shrink-0 max-lg:w-[150px]">
+                <Select
+                  ariaLabel={`Retention for ${r.label}`}
+                  className="text-[11px]"
+                  value={r.retention}
+                  options={markers.map((m) => ({ value: m, label: retentionLabel(m) }))}
+                  onChange={(m) => void studio.patchClip(clip.id, { retention: { [r.upload_id]: m as Retention } }, `refs:${clip.id}`)}
+                />
+              </div>
             </div>
           )
         })}

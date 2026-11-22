@@ -21,6 +21,11 @@ const errMsg = (e: unknown, fallback: string) => (e instanceof Error && e.messag
 
 function readProjectId(): string | null {
   try {
+    const fromUrl = new URLSearchParams(window.location.search).get('project')?.trim()
+    if (fromUrl) {
+      localStorage.setItem(PROJECT_KEY, fromUrl)
+      return fromUrl
+    }
     return localStorage.getItem(PROJECT_KEY)
   } catch {
     return null
@@ -31,6 +36,12 @@ function writeProjectId(pid: string | null) {
   try {
     if (pid) localStorage.setItem(PROJECT_KEY, pid)
     else localStorage.removeItem(PROJECT_KEY)
+    const url = new URL(window.location.href)
+    if (url.hash === '#studio' || url.searchParams.has('project')) {
+      if (pid) url.searchParams.set('project', pid)
+      else url.searchParams.delete('project')
+      window.history.replaceState(null, '', `${url.pathname}${url.search}${url.hash}`)
+    }
   } catch {
     /* storage unavailable */
   }

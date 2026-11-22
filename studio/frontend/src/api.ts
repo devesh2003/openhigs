@@ -530,6 +530,28 @@ export const settingsApi = {
   patchLlm: (llm: LlmPatch) => request<Settings>('/api/settings', { method: 'PATCH', body: JSON.stringify({ llm }) }),
 }
 
+/** Sign in with ChatGPT: Director runs can use the signed-in ChatGPT plan. */
+export interface ChatGptStatus {
+  signedIn: boolean
+  email: string | null
+  planUsage: boolean // the sign-in granted ChatGPT plan usage
+  paused: { reason: string; code: string; at: number } | null // stopped after a usage limit or refusal
+  needsSignIn: string | null // why the last sign-in ended
+  registered: boolean
+  usageUrl: string
+  redirectUri: string
+  note?: string | null
+}
+
+export const chatgptApi = {
+  status: () => request<ChatGptStatus>('/api/chatgpt/status'),
+  login: () => request<{ url: string; redirectUri: string }>('/api/chatgpt/login', { method: 'POST' }),
+  /** The address the browser ended on, when the loopback callback cannot reach this server. */
+  callback: (url: string) => request<ChatGptStatus>('/api/chatgpt/callback', { method: 'POST', body: JSON.stringify({ url }) }),
+  logout: () => request<ChatGptStatus>('/api/chatgpt/logout', { method: 'POST' }),
+  resume: () => request<ChatGptStatus>('/api/chatgpt/resume', { method: 'POST' }),
+}
+
 let clientPromise: Promise<Client> | null = null
 function getClient(): Promise<Client> {
   if (!clientPromise) {

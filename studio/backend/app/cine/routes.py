@@ -7,7 +7,7 @@ from fastapi import APIRouter, HTTPException
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
-from .service import CineService, Conflict, Stale, StudioError
+from .service import CineService, Conflict, Finished, Stale, StudioError
 from .store import NotFound
 
 router = APIRouter(prefix="/api/studio")
@@ -38,6 +38,8 @@ def guard(fn, *args, **kwargs):
         raise HTTPException(404, str(e).strip("'\""))
     except StudioError as e:
         raise HTTPException(400, str(e))
+    except Finished as e:
+        raise HTTPException(409, str(e))
 
 
 async def aguard(coro):
@@ -49,6 +51,8 @@ async def aguard(coro):
         raise HTTPException(404, str(e).strip("'\""))
     except StudioError as e:
         raise HTTPException(400, str(e))
+    except Finished as e:
+        raise HTTPException(409, str(e))
 
 
 class NameBody(BaseModel):
@@ -84,6 +88,7 @@ class SceneBody(BaseModel):
     durationS: float | None = None
     configOverrides: dict[str, Any] | None = None
     lookOverrides: dict[str, Any] | None = None
+    typography: str | None = None
     shots: list[dict[str, Any]] | None = None
 
 

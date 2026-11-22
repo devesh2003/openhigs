@@ -18,8 +18,20 @@ import {
 } from 'lucide-react'
 import { api } from '../api'
 import { cn } from '../lib/utils'
-import { confirmLabel, parseFinal, STATUS_LABEL, type DirectorModel, type EventImage, type Review, type RunEvent, type RunQuestion } from './director'
-import { Badge, Btn, textareaCls } from './ui'
+import {
+  confirmLabel,
+  parseFinal,
+  STATUS_LABEL,
+  type DirectorModel,
+  type DirectorRoute,
+  type EventImage,
+  type NextTurn,
+  type Review,
+  type RouteId,
+  type RunEvent,
+  type RunQuestion,
+} from './director'
+import { Badge, Btn, textareaCls, useConfirm } from './ui'
 import type { DirectorState } from './useDirector'
 
 const LOOK_TOOLS = new Set(['contact_sheet', 'frames_at', 'boundary_pair', 'reference_vs_render', 'zoom', 'grab_still'])
@@ -38,6 +50,7 @@ const STATUS_TONE: Record<string, string> = {
 export function DirectorPanel({ director, onClose, className }: { director: DirectorState; onClose?: () => void; className?: string }) {
   const { run, events, active } = director
   const [lightbox, setLightbox] = useState<EventImage | null>(null)
+  const [ask, confirmDialog] = useConfirm()
   const listRef = useRef<HTMLDivElement>(null)
   const stick = useRef(true)
 
@@ -53,8 +66,8 @@ export function DirectorPanel({ director, onClose, className }: { director: Dire
         <h2 className="text-[13px] font-semibold text-white/90">Director</h2>
         {run && <Badge className={cn('border', STATUS_TONE[run.status])}>{STATUS_LABEL[run.status]}</Badge>}
         {run && (
-          <span className="truncate text-[10.5px] text-white/35" title="Model for this run">
-            {director.models.find((m) => m.id === run.model)?.label ?? run.model ?? ''}
+          <span className="truncate text-[10.5px] text-white/35" title="Model and route for this run">
+            {runLabel(director.models, run)}
           </span>
         )}
         <div className="ml-auto flex items-center gap-1">
@@ -64,7 +77,23 @@ export function DirectorPanel({ director, onClose, className }: { director: Dire
             </Btn>
           )}
           {run && !active && (
-            <Btn size="sm" variant="ghost" onClick={director.newRun} title="Start a new goal">
+            <Btn
+              size="sm"
+              variant="ghost"
+              title="Start a new goal"
+              onClick={async () => {
+                if (
+                  run.status === 'needs_user' &&
+                  !(await ask({
+                    title: 'Drop the Director’s question?',
+                    body: 'This run is waiting for your answer. A new goal ends it, and its question goes unanswered.',
+                    confirmLabel: 'New goal',
+                  }))
+                )
+                  return
+                director.newRun()
+              }}
+            >
               New goal
             </Btn>
           )}
@@ -107,28 +136,32 @@ export function DirectorPanel({ director, onClose, className }: { director: Dire
         </>
       )}
       {lightbox && <Lightbox image={lightbox} onClose={() => setLightbox(null)} />}
+      {confirmDialog}
     </section>
   )
 }
 
 function BudgetMeter({ run, onRaise }: { run: NonNullable<DirectorState['run']>; onRaise: (b: Partial<typeof run.budgets>) => void }) {
   const gpu = run.used.gpuS / 60
-  const rows: Array<[string, number, number, () => void]> = [
-    ['GPU min', gpu, run.budgets.gpuMinutes, () => onRaise({ gpuMinutes: Math.ceil(run.budgets.gpuMinutes * 1.5) })],
-    ['Renders', run.used.renders, run.budgets.renders, () => onRaise({ renders: Math.ceil(run.budgets.renders * 1.5) })],
-    ['Reviews', run.used.iterations, run.budgets.iterations, () => onRaise({ iterations: run.budgets.iterations + 3 })],
+  const b = run.budgets
+  const rows: Array<[string, number, number, number, () => void]> = [
+    ['GPU min', gpu, b.gpuMinutes, BUDGET_CAP.gpuMinutes, () => onRaise({ gpuMinutes: Math.min(BUDGET_CAP.gpuMinutes, Math.ceil(b.gpuMinutes * 1.5)) })],
+    ['Renders', run.used.renders, b.renders, BUDGET_CAP.renders, () => onRaise({ renders: Math.min(BUDGET_CAP.renders, Math.ceil(b.renders * 1.5)) })],
+    ['Reviews', run.used.iterations, b.iterations, BUDGET_CAP.iterations, () => onRaise({ iterations: Math.min(BUDGET_CAP.iterations, b.iterations + 3) })],
   ]
   return (
     <div className="grid shrink-0 grid-cols-3 gap-2 border-b border-white/[0.06] px-3 py-2">
-      {rows.map(([label, used, total, raise]) => {
+      {rows.map(([label, used, total, cap, raise]) => {
         const frac = total ? Math.min(1, used / total) : 0
+        const atCap = total >= cap
         return (
           <button
             key={label}
             type="button"
             onClick={raise}
-            title="Raise this budget by half"
-            className="group rounded-md text-left"
+            disabled={atCap}
+            title={atCap ? `Already at the most a run allows (${cap})` : 'Raise this budget by half'}
+            className="group rounded-md text-left disabled:cursor-default"
           >
             <div className="flex justify-between text-[10.5px] text-white/45 group-hover:text-white/70">
               <span>{label}</span>
@@ -146,14 +179,29 @@ function BudgetMeter({ run, onRaise }: { run: NonNullable<DirectorState['run']>;
   )
 }
 
+/** The most a run may have (agent_runner.BudgetBody). */
+const BUDGET_CAP = { gpuMinutes: 600, renders: 200, iterations: 50 }
+const clampGpu = (n: number) => Math.min(BUDGET_CAP.gpuMinutes, Math.max(5, Math.round(n)))
+
 function StartForm({ director }: { director: DirectorState }) {
   const [goal, setGoal] = useState('')
   const [gpu, setGpu] = useState(45)
+  const [gpuTyped, setGpuTyped] = useState<string | null>(null) // clamped on blur or start
+  const gpuMinutes = () => clampGpu(gpuTyped == null ? gpu : Number(gpuTyped) || gpu)
   const [watch, setWatch] = useState(false)
   const [fullQuality, setFullQuality] = useState(false)
   const [model, setModel] = useState<string>('')
+  const [route, setRoute] = useState<RouteId>('azure')
+  const routes = routesOf(director.models, model)
   const start = () =>
-    void director.start({ goal, budgets: { gpuMinutes: gpu }, watch, approvals: fullQuality ? ['full_quality'] : [], model: model || undefined })
+    void director.start({
+      goal,
+      budgets: { gpuMinutes: gpuMinutes() },
+      watch,
+      approvals: fullQuality ? ['full_quality'] : [],
+      model: model || undefined,
+      route: routes.some((r) => r.id === route) ? route : undefined,
+    })
   return (
     <div className="scroll-thin flex-1 space-y-3 overflow-y-auto p-3">
       <p className="text-[12px] leading-relaxed text-white/55">
@@ -175,14 +223,27 @@ function StartForm({ director }: { director: DirectorState }) {
           Model
           <ModelSelect models={director.models} value={model} onChange={setModel} />
         </label>
+        {routes.length > 1 && (
+          <label className="flex items-center justify-between gap-2">
+            Route
+            <RouteSelect routes={routes} value={routes.some((r) => r.id === route) ? route : 'azure'} onChange={setRoute} />
+          </label>
+        )}
+        {routes.length > 1 && route === 'chatgpt' && (
+          <p className="text-[11px] leading-snug text-white/40">Uses your ChatGPT plan. If the plan runs out, the run stops and you can switch it to Azure.</p>
+        )}
         <label className="flex items-center justify-between gap-2">
           GPU budget (minutes)
           <input
             type="number"
             min={5}
-            max={600}
-            value={gpu}
-            onChange={(e) => setGpu(Math.max(5, Number(e.target.value) || 45))}
+            max={BUDGET_CAP.gpuMinutes}
+            value={gpuTyped ?? gpu}
+            onChange={(e) => setGpuTyped(e.target.value)}
+            onBlur={() => {
+              setGpu(gpuMinutes())
+              setGpuTyped(null)
+            }}
             className="h-7 w-20 rounded-md border border-white/[0.08] bg-white/[0.03] px-2 text-right tabular-nums text-white/85 outline-none focus:border-accent/50"
           />
         </label>
@@ -195,12 +256,14 @@ function StartForm({ director }: { director: DirectorState }) {
           Allow native-tier, standard-quality renders (default: drafts only)
         </label>
       </div>
+      {director.error && <ErrorNote text={director.error} onClose={director.clearError} />}
       <Btn
         variant="primary"
         className="w-full"
         icon={<Play className="size-3.5" />}
         busy={director.busy === 'start'}
         disabled={goal.trim().length < 3}
+        title={goal.trim().length < 3 ? 'Describe the goal in a few words first' : 'Start (Ctrl/⌘+Enter)'}
         onClick={start}
       >
         Start
@@ -219,10 +282,40 @@ function ModelSelect({ models, value, onChange }: { models: DirectorModel[]; val
       className="h-7 max-w-[220px] rounded-md border border-white/[0.08] bg-white/[0.03] px-1.5 text-[11.5px] text-white/85 outline-none focus:border-accent/50"
     >
       {models.map((m) => (
-        <option key={m.id} value={m.id} disabled={!m.available} className="bg-ink">
+        <option key={m.id} value={m.id} disabled={!m.available} title={m.reason ?? m.note} className="bg-ink">
           {m.label}
           {m.vision ? '' : ' (text only)'}
           {m.available ? '' : ' (unavailable)'}
+        </option>
+      ))}
+    </select>
+  )
+}
+
+function routesOf(models: DirectorModel[], id: string | null | undefined): DirectorRoute[] {
+  return (models.find((m) => m.id === id) ?? models.find((m) => m.default))?.routes ?? []
+}
+
+function runLabel(models: DirectorModel[], run: { model?: string | null; route?: RouteId | null }): string {
+  const m = models.find((x) => x.id === run.model)
+  const route = m?.routes.find((r) => r.id === (run.route ?? 'azure'))
+  const label = m?.label ?? run.model ?? ''
+  return route && m && m.routes.length > 1 ? `${label} · ${route.label}` : label
+}
+
+function RouteSelect({ routes, value, onChange }: { routes: DirectorRoute[]; value: RouteId; onChange: (v: RouteId) => void }) {
+  return (
+    <select
+      value={value}
+      onChange={(e) => onChange(e.target.value as RouteId)}
+      aria-label="Route"
+      title={routes.find((r) => r.id === value)?.reason ?? undefined}
+      className="h-7 max-w-[220px] rounded-md border border-white/[0.08] bg-white/[0.03] px-1.5 text-[11.5px] text-white/85 outline-none focus:border-accent/50"
+    >
+      {routes.map((r) => (
+        <option key={r.id} value={r.id} disabled={!r.available && r.id !== value} title={r.reason ?? undefined} className="bg-ink">
+          {r.label}
+          {r.available ? '' : ' (unavailable)'}
         </option>
       ))}
     </select>
@@ -233,7 +326,11 @@ function Footer({ director }: { director: DirectorState }) {
   const { run, active } = director
   const [text, setText] = useState('')
   const [model, setModel] = useState('')
-  useEffect(() => setModel(''), [run?.id])
+  const [route, setRoute] = useState<RouteId | ''>('')
+  useEffect(() => {
+    setModel('')
+    setRoute('')
+  }, [run?.id])
   if (!run || active) return null
   const q = run.status === 'needs_user' ? run.question : null
   if (!run.threadId) {
@@ -246,16 +343,23 @@ function Footer({ director }: { director: DirectorState }) {
       </div>
     )
   }
-  const chosen = model && model !== run.model ? model : undefined
+  const runRoute = run.route ?? 'azure'
+  const routes = routesOf(director.models, model || run.model)
+  const nextRoute = route || runRoute
+  const next: NextTurn = {
+    model: model && model !== run.model ? model : undefined,
+    route: routes.some((r) => r.id === nextRoute) && nextRoute !== runRoute ? nextRoute : undefined,
+  }
   const send = async () => {
     const t = text.trim()
     if (!t) return
-    const r = q ? await director.answer(t, undefined, chosen) : await director.message(t, chosen)
+    const r = q ? await director.answer(t, undefined, next) : await director.message(t, next)
     if (r) setText('')
   }
   return (
     <div className="shrink-0 space-y-2 border-t border-white/[0.06] p-2.5">
-      {q && <QuestionCard q={q} director={director} model={chosen} />}
+      {q && <QuestionCard q={q} director={director} next={next} />}
+      {director.error && <ErrorNote text={director.error} onClose={director.clearError} />}
       {run.status === 'stopped' && <p className="text-[11px] text-white/40">Stopped. Send a message to continue this run, or start a new goal.</p>}
       <div className="flex items-end gap-2">
         <textarea
@@ -277,11 +381,17 @@ function Footer({ director }: { director: DirectorState }) {
         <span>Model for the next turn</span>
         <ModelSelect models={director.models} value={model || run.model || ''} onChange={setModel} />
       </div>
+      {routes.length > 1 && (
+        <div className="flex items-center justify-between gap-2 text-[11px] text-white/40">
+          <span>Route for the next turn</span>
+          <RouteSelect routes={routes} value={routes.some((r) => r.id === nextRoute) ? nextRoute : 'azure'} onChange={setRoute} />
+        </div>
+      )}
     </div>
   )
 }
 
-function QuestionCard({ q, director, model }: { q: RunQuestion; director: DirectorState; model?: string }) {
+function QuestionCard({ q, director, next }: { q: RunQuestion; director: DirectorState; next?: NextTurn }) {
   const fileRef = useRef<HTMLInputElement>(null)
   const [uploading, setUploading] = useState(false)
   const upload = async (files: FileList | null) => {
@@ -293,7 +403,7 @@ function QuestionCard({ q, director, model }: { q: RunQuestion; director: Direct
         const a = await api.uploadAsset(f)
         names.push(`${a.name} (asset ${a.id})`)
       }
-      await director.answer(`I uploaded ${names.join(', ')} to the library for this.`, undefined, model)
+      await director.answer(`I uploaded ${names.join(', ')} to the library for this.`, undefined, next)
     } finally {
       setUploading(false)
     }
@@ -305,16 +415,16 @@ function QuestionCard({ q, director, model }: { q: RunQuestion; director: Direct
       <div className="mt-2 flex flex-wrap gap-1.5">
         {q.confirm ? (
           <>
-            <Btn size="sm" variant="primary" icon={<Check className="size-3.5" />} busy={director.busy === 'answer'} onClick={() => void director.answer('Approved.', true, model)}>
+            <Btn size="sm" variant="primary" icon={<Check className="size-3.5" />} busy={director.busy === 'answer'} onClick={() => void director.answer('Approved.', true, next)}>
               Approve
             </Btn>
-            <Btn size="sm" busy={director.busy === 'answer'} onClick={() => void director.answer('Declined.', false, model)}>
+            <Btn size="sm" busy={director.busy === 'answer'} onClick={() => void director.answer('Declined.', false, next)}>
               Decline
             </Btn>
           </>
         ) : (
           q.options.map((o) => (
-            <Btn key={o} size="sm" busy={director.busy === 'answer'} onClick={() => void director.answer(o, undefined, model)}>
+            <Btn key={o} size="sm" busy={director.busy === 'answer'} onClick={() => void director.answer(o, undefined, next)}>
               {o}
             </Btn>
           ))
@@ -332,10 +442,27 @@ function QuestionCard({ q, director, model }: { q: RunQuestion; director: Direct
   )
 }
 
+function ErrorNote({ text, onClose }: { text: string; onClose: () => void }) {
+  return (
+    <p role="alert" className="flex gap-1.5 rounded-lg border border-rose-400/25 bg-rose-500/[0.06] px-2.5 py-2 text-[11.5px] text-rose-200">
+      <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
+      <span className="min-w-0 flex-1">{text}</span>
+      <button type="button" onClick={onClose} aria-label="Dismiss" className="shrink-0 text-rose-200/60 hover:text-rose-100">
+        <X className="size-3.5" />
+      </button>
+    </p>
+  )
+}
+
 function EventRow({ ev, onImage }: { ev: RunEvent; onImage: (img: EventImage) => void }) {
   switch (ev.kind) {
     case 'turn':
-      return ev.resume ? <Bubble who="you">{ev.text}</Bubble> : null
+      if (!ev.resume) return null
+      return ev.said != null ? (
+        <Bubble who="you">{ev.said}</Bubble>
+      ) : (
+        <p className="px-1 text-[11px] text-white/35">Continued on its own: {ev.text.split('\n')[0].slice(0, 160)}</p>
+      )
     case 'message': {
       const final = parseFinal(ev.text)
       return final ? null : <Bubble who="director">{ev.text}</Bubble>
@@ -360,6 +487,12 @@ function EventRow({ ev, onImage }: { ev: RunEvent; onImage: (img: EventImage) =>
       )
     case 'note':
       return <Bubble who="director">{ev.text}</Bubble>
+    case 'notice':
+      return (
+        <p className="flex gap-1.5 rounded-lg border border-amber-300/25 bg-amber-300/[0.05] px-2.5 py-2 text-[11.5px] text-amber-100/85">
+          <AlertTriangle className="mt-0.5 size-3.5 shrink-0" /> {ev.text}
+        </p>
+      )
     default:
       return null
   }

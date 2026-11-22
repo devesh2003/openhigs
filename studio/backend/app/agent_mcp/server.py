@@ -12,6 +12,7 @@ import asyncio
 import hashlib
 import json
 import os
+import re
 import time
 from pathlib import Path
 from typing import Any
@@ -256,9 +257,10 @@ TEXT_OP = obj({"op": {"type": "string", "enum": ["replace_span", "insert", "appe
 @server.tool("update_scene", "Edit a scene. Change the prompt with `ops` (replace_span{find,with} | insert{after or "
              "before,text} | append{text} | delete_span{find} | set{text}, `set` only for prompts under 500 "
              "characters); `find` must match exactly once. Also title, durationS, configOverrides, lookOverrides "
-             "(deep-merged, null resets). Prompt or duration changes need plan_scene; look changes need compile_scene.",
+             "(deep-merged, null resets), and typography (scene-wide on-screen title/caption style without re-planning "
+             "shots). Prompt or duration changes need plan_scene; look or typography changes need compile_scene.",
              obj({"scene_id": STR, "ops": arr(TEXT_OP), "title": STR, "durationS": NUM, "configOverrides": ANY_OBJ,
-                  "lookOverrides": ANY_OBJ}, ("scene_id",)))
+                  "lookOverrides": ANY_OBJ, "typography": STR}, ("scene_id",)))
 async def update_scene(scene_id: str, ops: list[dict[str, Any]] | None = None, **fields: Any):
     s = snap.find_scene(await api.bundle(), scene_id)
     body: dict[str, Any] = {**fields, "ifVersion": s.get("version")}
@@ -278,8 +280,8 @@ async def update_scene(scene_id: str, ops: list[dict[str, Any]] | None = None, *
     hints = []
     if want is not None or "durationS" in fields:
         hints.append("prompt/duration changed: plan_scene rebuilds the shots (replaces the whole shot list)")
-    if "lookOverrides" in fields:
-        hints.append("look changed: compile_scene applies it to the clips")
+    if "lookOverrides" in fields or "typography" in fields:
+        hints.append("look/typography changed: compile_scene applies it to the clips")
     return {"saved": True, "version": after.get("version"), "promptChars": len(after.get("prompt") or ""),
             "sha": sha(after.get("prompt") or ""), "next": hints}
 
@@ -322,6 +324,82 @@ async def delete_scene(scene_id: str):
     return {"deleted": scene_id}
 
 
+NEG_NOUN_RE = re.compile(
+    r"\b(?:no|without|never)\s+(?:[a-z0-9-]+\s+){0,2}(?:logo|wordmark|oava|packaging|pouch|pouches|label|labels|title|card|fresh|wet|glossy)\b",
+    re.I,
+)
+UNSAFE_MOBILE_TXT_RE = re.compile(
+    r"\b(?:full[- ]width|near[- ]full[- ]width|bottom edge|very bottom|very top|top edge|edge[- ]to[- ]edge|flush with the (?:top|bottom|left|right))\b",
+    re.I,
+)
+
+
+def _lint_scene(scene: dict[str, Any], bundle: dict[str, Any]) -> list[str]:
+    """Static pre-render QA linter: catches speech-cutoff, negative-phrasing, and 9:16 mobile proportion
+    / IG safe-zone mistakes BEFORE spending GPU."""
+    warnings: list[str] = []
+    aspect = ((scene.get("effective") or {}).get("config") or {}).get("output", {}).get("aspect") or ""
+    subjects = {s["handle"]: s for s in (bundle.get("subjects") or [])}
+    clips = scene.get("clips") or []
+    typo = str((scene.get("plan") or {}).get("typography") or "")
+
+    if aspect == "9:16" and UNSAFE_MOBILE_TXT_RE.search(typo):
+        warnings.append(
+            "MOBILE SAFE-ZONE: Scene typography asks for full-width or edge-hugging text. On 9:16 mobile "
+            "(9:19.5 phone screens + IG UI), constrain text to max ~65% width inside y=16%-70%, x=12%-84%."
+        )
+
+    for ci, clip in enumerate(clips, start=1):
+        c_dur = max(0.5, float(clip.get("endS") or 0) - float(clip.get("startS") or 0))
+        shots = clip.get("shots") or []
+        words = sum(len((d.get("line") or "").split()) for sh in shots for d in (sh.get("dialogue") or []))
+        if words > 0:
+            avail = max(1.0, c_dur - (1.8 if ci == len(clips) else 0.8))
+            wps = words / avail
+            if wps > 2.35:
+                warnings.append(
+                    f"SPEECH CUTOFF RISK (clip {ci}): {words} spoken words in {c_dur:.1f}s (~{wps:.2f} words/s; "
+                    f"safe max is 2.3 words/s with quiet tail). Shorten dialogue before rendering."
+                )
+
+        # Check tight portrait product crop paired with close framing on 9:16
+        if aspect == "9:16":
+            tight_products: set[str] = set()
+            for r in clip.get("refs") or []:
+                h = r.get("subject")
+                subj = subjects.get(h or "")
+                if subj and subj.get("kind") == "product":
+                    for ai in subj.get("assetInfo") or []:
+                        w, h_px = ai.get("width") or 0, ai.get("height") or 0
+                        if w and h_px and (w / h_px) < 0.68:
+                            tight_products.add(h)
+            for sh in shots:
+                fr = sh.get("framing") or ""
+                if fr in ("close", "extreme_close", "macro"):
+                    hit = [h for h in (sh.get("subjects") or []) if h in tight_products]
+                    if hit:
+                        warnings.append(
+                            f"MOBILE PROPORTION RISK (clip {ci}, shot {sh.get('idx')}): framing='{fr}' with tight "
+                            f"vertical product crop @{hit[0]} causes the pouch to fill 90%+ edge-to-edge on mobile. "
+                            "Use framing='medium' or 'medium_wide', prefer a full well-margined hero photo, and "
+                            "describe generous breathing room around all 4 sides of the pouch."
+                        )
+
+        for sh in shots:
+            act = str(sh.get("action") or "")
+            if m := NEG_NOUN_RE.search(act):
+                warnings.append(
+                    f"NEGATIVE PHRASING (clip {ci}, shot {sh.get('idx')}): {m.group(0)!r} — H3 often draws "
+                    "banned nouns you mention. Rewrite positively (describe only what IS visible)."
+                )
+            if aspect == "9:16" and UNSAFE_MOBILE_TXT_RE.search(act):
+                warnings.append(
+                    f"MOBILE SAFE-ZONE (clip {ci}, shot {sh.get('idx')}): action places text near frame edge or "
+                    "full-width. Keep titles centered inside IG safe zone (y=16%-70%, x=12%-84%, never over logos/faces)."
+                )
+    return warnings
+
+
 @server.tool("plan_scene", "Re-plan a scene's shots from its prompt with the LLM planner (about 100 s; replaces the "
              "whole shot list, makes existing takes stale, then compiles). Prefer edit_shots + compile_scene for "
              "local fixes. Check that your prompt edit saved before planning.",
@@ -329,15 +407,24 @@ async def delete_scene(scene_id: str):
 async def plan_scene(scene_id: str, force: bool = False):
     out = await api.call("POST", f"/api/studio/scenes/{scene_id}/plan", json={"method": "llm", "force": force})
     log_event("plan_scene", scene=scene_id)
-    return snap.scene_detail(out)
+    detail = snap.scene_detail(out)
+    lint = _lint_scene(out, await api.bundle())
+    if lint:
+        detail["lintWarnings"] = lint
+    return detail
 
 
 @server.tool("compile_scene", "Rebuild a scene's clips (boundaries, references, briefs) from its shots and settings. "
-             "overwrite_custom=true replaces hand-edited briefs (needs confirmation).",
+             "overwrite_custom=true replaces hand-edited briefs (needs confirmation). Returns lintWarnings for "
+             "speech-cutoff, negative-phrasing, and 9:16 mobile safe-zone/proportion risks — fix them before rendering.",
              obj({"scene_id": STR, "overwrite_custom": BOOL}, ("scene_id",)))
 async def compile_scene(scene_id: str, overwrite_custom: bool = False):
     out = await api.call("POST", f"/api/studio/scenes/{scene_id}/compile", json={"overwriteCustom": overwrite_custom})
-    return snap.scene_summary(out)
+    summary = snap.scene_summary(out)
+    lint = _lint_scene(out, await api.bundle())
+    if lint:
+        summary["lintWarnings"] = lint
+    return summary
 
 
 @server.tool("update_clip", "Change one clip: configOverrides (deep-merged, null resets), retention {upload_id: "
@@ -384,8 +471,9 @@ async def trim_asset(source_id: str, start_s: float, end_s: float, name: str | N
              "itself invented). The frame must be inside the take's kept window (or position first|last for its "
              "first/last kept frame); crop with box [x0,y0,x1,y1] "
              "(fractions) or object='the black tray'; frames with any writing are refused unless you looked and "
-             "set text_checked_by_me. Prefer a native-tier take; attach to a subject with subject_id. Ask the user "
-             "for identity/brand references (actors, products, logos) instead of grabbing those.",
+             "set text_checked_by_me. Prefer a native-tier take; attach to a subject with subject_id. Products may "
+             "be grabbed in a new setting only after you zoomed and confirmed the packaging matches its library "
+             "photo; never invent a new product or actor identity this way.",
              obj({"take_id": STR, "at": NUM, "position": {"type": "string", "enum": ["first", "middle", "last"]},
                   "box": arr(NUM), "object": STR, "name": STR, "subject_id": STR,
                   "text_checked_by_me": BOOL}, ("take_id", "name")))
@@ -532,10 +620,15 @@ async def wait_for_jobs(take_ids: list[str] | None = None, scene_id: str | None 
             if take_ids:
                 seen = {d.get("take") for d in done + pending}
                 done += [{"take": t, "status": "not found in this project"} for t in take_ids if t not in seen]
+            queued = pending and all(p.get("status") in ("queued", "waiting for the clip it continues")
+                                     for p in pending)
             return {"finished": not pending, "pending": pending,
                     "done": [d for d in done if not take_ids or d.get("take") in take_ids][-40:],
                     "next": "Look at each new take (contact_sheet) and every cut it touches (boundary_pair)."
-                    if not pending else "Still running; call wait_for_jobs again."}
+                    if not pending else
+                    "Waiting in the shared GPU queue behind other renders. This costs no budget and is not a "
+                    "blocker: call wait_for_jobs again (as often as needed)." if queued else
+                    "Still running; call wait_for_jobs again."}
         await asyncio.sleep(5)
 
 
@@ -614,12 +707,20 @@ async def describe_frames(paths: list[str], question: str | None = None):
     return await api.call("POST", "/api/studio/frames/describe", json=body)
 
 
-@server.tool("review_video", "Have a video model watch the whole take (Gemini also hears it: use this for narration, "
-             "dialogue and sound) and answer your question with timestamps.",
+@server.tool("review_video", "Have the video reviewer watch the whole take AND run deterministic local audio "
+             "inspection (waveform/onset/cut-sync/speech timeline image, loudness, beat alignment, quiet tail, "
+             "hallucination check). Use this to verify motion, hands, audio balance, beat sync and dialogue.",
              obj({"take_id": STR, "question": STR}, ("take_id",)), readOnlyHint=True)
 async def review_video(take_id: str, question: str | None = None):
     body = {"question": question} if question else {}
-    return await api.call("POST", f"/api/studio/takes/{take_id}/review-video", json=body)
+    r = await api.call("POST", f"/api/studio/takes/{take_id}/review-video", json=body)
+    tl = r.get("audioTimeline")
+    if tl and tl.get("path"):
+        imgs = await _images([tl])
+        meta = {k: v for k, v in r.items() if k != "audioTimeline"}
+        meta["audioTimelinePath"] = tl["path"]
+        return imgs + [meta]
+    return r
 
 
 @server.tool("take_media", "A take's video file path and stream info (ffprobe), for read-only checks of your own.",

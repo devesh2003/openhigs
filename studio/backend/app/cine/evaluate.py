@@ -34,6 +34,7 @@ log = logging.getLogger("studio.cine.evaluate")
 WORKER_PYTHON = str(config.STUDIO_DIR.parent / "director-venv" / "bin" / "python")  # made by setup.sh (director)
 METRICS_PYTHON = config.env("DIRECTOR_METRICS_PYTHON", WORKER_PYTHON)
 WORKER = config.BACKEND_DIR / "director" / "metrics_worker.py"
+AUDIO_WORKER = config.BACKEND_DIR / "director" / "audio_worker.py"
 ASR_PYTHON = config.env("DIRECTOR_ASR_PYTHON", WORKER_PYTHON)
 ASR_WORKER = config.BACKEND_DIR / "director" / "asr_worker.py"
 QUOTED = re.compile(r"[\"\u201c]([^\"\u201d]{2,120})[\"\u201d]")
@@ -162,6 +163,48 @@ async def transcribe(video: Path, start: float, end: float, any_language: bool =
     return json.loads(out or b"{}")
 
 
+async def analyze_audio(
+    video: Path,
+    start: float,
+    end: float,
+    *,
+    cut_times: list[float] | None = None,
+    segments: list[dict[str, Any]] | None = None,
+    out_image: Path | None = None,
+) -> dict[str, Any]:
+    """Deterministic local audio analysis (loudness, beat/foley onsets, cut sync, speech-vs-music balance,
+    hallucination & quiet-tail checks) + optional waveform/onset/speech timeline PNG."""
+    if config.MOCK or not Path(METRICS_PYTHON).exists() or not AUDIO_WORKER.exists():
+        return await _loudness(video, start, end)
+    job = {
+        "video": str(video),
+        "start": float(start),
+        "end": float(end),
+        "cutTimes": list(cut_times or []),
+        "segments": list(segments or []),
+        "outImage": str(out_image) if out_image else None,
+    }
+    proc = await asyncio.create_subprocess_exec(
+        METRICS_PYTHON, str(AUDIO_WORKER),
+        stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+    )
+    try:
+        out, err = await asyncio.wait_for(proc.communicate(json.dumps(job).encode()), 180)
+    except asyncio.TimeoutError:
+        proc.kill()
+        return await _loudness(video, start, end)
+    if proc.returncode != 0:
+        log.warning("audio worker failed: %s", err.decode(errors="replace")[-300:])
+        return await _loudness(video, start, end)
+    try:
+        data = json.loads(out or b"{}")
+        # Keep legacy `audio` boolean key for backwards compatibility with existing callers/tests
+        data["audio"] = bool(data.get("hasAudio"))
+        return data
+    except ValueError:
+        return await _loudness(video, start, end)
+
+
 async def _loudness(video: Path, start: float, end: float) -> dict[str, Any]:
     try:
         cmd = [config.FFMPEG, "-hide_banner", "-nostats", "-ss", f"{start:.3f}", "-to", f"{end:.3f}", "-i", str(video),
@@ -239,6 +282,16 @@ class Evaluator:
         cast = [f"@{h}: {(subjects[h].get('descriptor') or '')} {(subjects[h].get('details') or '')[:200]}".strip()
                 for h in dict.fromkeys(r.get("subject") for r in clip.get("refs") or [] if r.get("subject"))
                 if h in subjects]
+        aspect = ((clip.get("resolvedConfig") or {}).get("output") or {}).get("aspect") or ""
+        mobile_note = (
+            "\nVERTICAL 9:16 MOBILE & IG SAFE-ZONE RULES (STRICT — DEDUCT FROM aesthetic/artifacts/adherence IF VIOLATED): "
+            "1) Hero products/pouches must NOT fill >75% of the frame width edge-to-edge (needs comfortable breathing room on all 4 sides for 9:19.5 phone screens). "
+            "2) On-screen titles/captions must stay inside the IG mobile safe zone (NOT in the top 14%, NOT in the bottom 25%, NOT touching/clipped at left or right edges). "
+            "3) On-screen text must NEVER overlap printed packaging logos/wordmarks or people's faces. "
+            "4) Check hands/fingers (no stiff, warped, or extra fingers; natural grips) and material textures (if dry porous freeze-dried fruit is expected, report any fresh/wet/smooth fruit as an issue)."
+            if aspect == "9:16" else
+            "\nCheck hands/fingers (no warped or extra fingers), stray/hallucinated text/URLs, and material textures accurately."
+        )
         user = (f"Frame times (seconds into the clip): {', '.join(f'{t:.1f}' for t in times)}\n\n"
                 "What this clip should show:\n" + "\n".join(lines) +
                 ("\n\nSubjects (@handles in the shots):\n" + "\n".join(cast) if cast else "") +
@@ -246,12 +299,15 @@ class Evaluator:
                  "\n\nNo on-screen text (titles, captions, overlays) is expected; overlay lettering is an issue.") +
                 "\nPrinted text that belongs to objects in the scene (product packaging, labels, signs, logos on "
                 "products) is not on-screen text: leave it out of text_seen and text_correct, but report it as an "
-                "issue if it is misspelt or garbled." +
+                "issue if it is misspelt, garbled, or obscured by overlay text." +
+                mobile_note +
                 "\n\nScore: adherence (shots shown as described), consistency (subjects and props keep shape, colour, "
-                "count, wardrobe and setting across frames), artifacts (5 = clean; deduct for warped hands or faces, "
-                "melting objects, extra limbs, smears), aesthetic (light, composition, polish). text_seen: every piece "
+                "count, wardrobe and setting across frames), artifacts (10 = flawless, 5 = minor flaws; deduct harshly for warped hands or faces, "
+                "melting/morphing objects, extra limbs, flash frames, text colliding with logos/edges, or hallucinated footers), "
+                "aesthetic (light, composition, mobile breathing room, polish). text_seen: every piece "
                 "of overlay lettering visible (titles, captions), verbatim. text_correct: yes only if every expected string is "
-                "legible and spelled exactly; none_expected when none is expected and no overlay text appears. shots: one entry per planned shot. issues: concrete problems with times.")
+                "legible, spelled exactly, and inside safe bounds; none_expected when none is expected and no overlay text appears. "
+                "shots: one entry per planned shot. issues: concrete problems with times.")
         try:
             return await _qwen_json_retry([_image(sheet), {"type": "text", "text": user + " Keep each issue under 25 words; "
                                            "at most 6 issues."}], TAKE_SYSTEM, TAKE_SCHEMA, 2000)
@@ -259,40 +315,14 @@ class Evaluator:
             log.warning("rubric for %s failed: %s", clip["id"], e)
             return {"error": str(e)[:300]}
 
-    async def _narration(self, view, lines: list[dict[str, Any]]) -> dict[str, Any]:
-        """Expected spoken/narrated lines against what is heard: local speech-to-text first, Gemini if that
-        is unavailable."""
-        asr = await transcribe(view.video, view.keep_start / FPS, view.keep_end / FPS)
+    async def _narration(self, view, lines: list[dict[str, Any]], asr: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Expected spoken/narrated lines against what is heard via local speech-to-text (no flash models)."""
+        asr = asr if asr is not None else await transcribe(view.video, view.keep_start / FPS, view.keep_end / FPS)
         if "error" not in asr:
             heard = [s["text"] for s in asr.get("segments") or []]
-            return {"model": "faster-whisper (local)", "heard": heard,
+            return {"model": "faster-whisper (local)", "heard": heard, "segments": asr.get("segments") or [],
                     **line_coverage([ln["line"] for ln in lines], heard)}
-        log.warning("local speech-to-text failed (%s); trying Gemini", asr["error"][:200])
-        from .frame_routes import _proxy
-        ids = [m["id"] for m in config.REMOTE_MODELS if m.get("video")]
-        targets = [t for t in (settings.target(i, "analysis") for i in ids) if t and t["provider"] == "gemini"]
-        if not targets or config.MOCK:
-            return {"error": "no audio-capable model available"}
-        work = config.WORK_DIR / f"narr_{view.take.id}"
-        work.mkdir(parents=True, exist_ok=True)
-        try:
-            proxy = await _proxy(view, True, 8, work / "n.mp4")
-            parts = [{"inline_data": {"mime_type": "video/mp4", "data": base64.b64encode(proxy.read_bytes()).decode()}},
-                     {"text": "Transcribe every spoken or narrated line you hear in this clip, verbatim, in order. "
-                              f"Reply with JSON only: {NARRATION_SCHEMA_HINT}"}]
-            for t in targets:
-                try:
-                    text = await _gemini_once(t, "You transcribe the audio of video clips exactly.", parts)
-                    from ..analysis import _parse_json_obj
-                    data = _parse_json_obj(text)
-                    heard = [str(h) for h in data.get("heard") or []]
-                    return {"model": t["label"], "heard": heard, **line_coverage([ln["line"] for ln in lines], heard)}
-                except (hosted.HostedError, ValueError) as e:
-                    log.warning("narration check with %s failed: %s", t["label"], e)
-            return {"error": "the audio model did not answer"}
-        finally:
-            for f in work.glob("*"):
-                f.unlink(missing_ok=True)
+        return {"error": f"local speech-to-text failed: {asr['error'][:200]}"}
 
     async def take(self, tid: str, out: Path, *, rubric: bool = True, narration: bool = True,
                    tech: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -306,11 +336,21 @@ class Evaluator:
             job = {"takes": [{"id": tid, "video": str(view.video), "keep_start": view.keep_start,
                               "keep_end": view.keep_end, "chars": self._chars(clip)}]}
             tech = (await _worker(job))["takes"].get(tid, {})
-        audio = await _loudness(view.video, view.keep_start / FPS, view.keep_end / FPS)
         lines = expected_lines(clip.get("shots") or [])
-        tasks = [self._rubric(clean["sheet"], clip, scene, times) if rubric else asyncio.sleep(0, {}),
-                 self._narration(view, lines) if narration and lines else asyncio.sleep(0, None)]
-        rub, narr = await asyncio.gather(*tasks)
+        clip_start = float(clip.get("startS") or 0.0)
+        cut_times = [round(float(s.get("startS") or 0.0) - clip_start, 2)
+                     for s in (clip.get("shots") or [])[1:]
+                     if float(s.get("startS") or 0.0) - clip_start > 0.2]
+        # Run speech-to-text whenever narration check is enabled (also catches unwanted hallucinated speech!)
+        asr = await transcribe(view.video, view.keep_start / FPS, view.keep_end / FPS) if narration else None
+        segs = (asr or {}).get("segments") if isinstance(asr, dict) and "error" not in asr else []
+        tasks = [
+            self._rubric(clean["sheet"], clip, scene, times) if rubric else asyncio.sleep(0, {}),
+            self._narration(view, lines, asr=asr) if narration and lines else asyncio.sleep(0, None),
+            analyze_audio(view.video, view.keep_start / FPS, view.keep_end / FPS,
+                          cut_times=cut_times, segments=segs),
+        ]
+        rub, narr, audio = await asyncio.gather(*tasks)
         result = {"take": tid, "clip": clip["id"], "n": clip["idx"] + 1, "tier": self.frames.tier(view),
                   "keptSeconds": round(view.kept / FPS, 2), "sheet": str(sheet["sheet"]), "technical": tech,
                   "audio": audio, "rubric": rub, "expectedText": expected_text(clip.get("shots") or []),
@@ -414,6 +454,10 @@ def score_take(r: dict[str, Any]) -> dict[str, Any]:
             penalty += 15
         if r.get("expectedLines") and (r.get("audio") or {}).get("silent"):
             penalty += 20
+        if (r.get("audio") or {}).get("hallucinations"):
+            penalty += 12
+        if len((tech.get("spikes") or [])) >= 2:
+            penalty += 8
         overall = round(max(0.0, overall - penalty), 1)
     return {**parts, "overall": overall}
 

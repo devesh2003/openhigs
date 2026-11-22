@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from app.cine.service import CineService, Stale  # noqa: E402
+from app.cine.service import CineService, Finished, Stale, StudioError  # noqa: E402
 from app.db import Database  # noqa: E402
 from app.jobs import Job  # noqa: E402
 
@@ -93,6 +93,26 @@ class SafetyTest(unittest.TestCase):
         b = self.svc.store.clip("c_b")
         self.assertEqual((b["pendingTakes"], b["waitingFor"], b["adoptNext"]), (0, None, False))
         self.assertFalse(self.svc.store.clip("c_a")["adoptNext"])
+
+    def test_malformed_shots_are_400s(self):
+        sc = self.svc.create_scene(self.pid, {"title": "S", "durationS": 6})
+        for bad in ({"camera": "50mm handheld"}, {"startS": "abc"}, {"dialogue": "hi"},
+                    {"performance": "calm"}, {"action": 3}, "a shot"):
+            shot = {**SHOT, **bad} if isinstance(bad, dict) else bad
+            with self.subTest(bad=bad), self.assertRaises(StudioError):
+                self.svc.patch_scene(sc["id"], {"shots": [shot]})
+        self.svc.patch_scene(sc["id"], {"shots": [{**SHOT, "subjects": "@Maya"}]})
+        self.assertEqual(self.svc.store.scene(sc["id"])["shots"][0]["subjects"], ["maya"])
+
+    def test_cancel_of_finished_take_is_refused(self):
+        sc = self.svc.create_scene(self.pid, {"title": "S", "durationS": 6})
+        self.svc.store.save_clip({"id": "c_a", "scene_id": sc["id"], "idx": 0})
+        self.svc.jobs.jobs["j_2"] = Job(
+            id="j_2", kind="clip", status="done", progress=1, stage="", params={}, brief="", seed=1, width=8,
+            height=8, frames=124, duration_s=5.1, resolution="draft",
+            extra={"scope": "studio", "clip_id": "c_a", "scene_id": sc["id"], "project_id": self.pid})
+        with self.assertRaises(Finished):
+            asyncio.run(self.svc.cancel_take("j_2"))
 
     def test_describe_subject_keeps_edits_made_while_it_ran(self):
         from app import analysis, config

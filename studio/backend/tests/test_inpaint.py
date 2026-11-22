@@ -72,6 +72,9 @@ class PrepareTest(unittest.TestCase):
             inpaint.prepare(self.req(prompt="  "), db)
         with self.assertRaises(ValidationError):
             inpaint.prepare(self.req(references=[{"upload_id": "v"}]), db)
+        for junk in ("data:image/png;base64,AAAA", "data:image/png;base64,@@@"):
+            with self.assertRaises(ValidationError):
+                inpaint.prepare(self.req(mask=junk), db)
 
     def test_mask_follows_the_crop(self):
         m = Image.new("L", (1280, 720), 0)

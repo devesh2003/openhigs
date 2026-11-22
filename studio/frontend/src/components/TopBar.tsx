@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
-import { Brain, Brush, ChevronDown, Clapperboard, Cpu, FileText, LibraryBig, Lock, Sparkles } from 'lucide-react'
-import { isMock, settingsApi, type Effort, type LlmPatch, type Settings, type ThinkingUse } from '../api'
+import { Brain, Brush, ChevronDown, Clapperboard, Cpu, FileText, KeyRound, LibraryBig, Lock, Sparkles } from 'lucide-react'
+import { chatgptApi, isMock, settingsApi, type ChatGptStatus, type Effort, type LlmPatch, type Settings, type ThinkingUse } from '../api'
 import type { HealthState } from '../hooks/useBackend'
 import { cn } from '../lib/utils'
 import { useClickOutside } from './JobControls'
@@ -39,17 +39,152 @@ function useLlmSettings(onChanged?: () => void) {
 }
 type LlmState = ReturnType<typeof useLlmSettings>
 
+const sectionCls = 'flex items-center gap-1.5 px-1.5 pt-2 pb-1 text-[10.5px] font-medium tracking-wide text-white/35 uppercase'
+const smallBtnCls =
+  'inline-flex h-7 shrink-0 items-center rounded-md border border-white/[0.1] bg-white/[0.04] px-2 text-[11.5px] font-medium text-white/80 transition hover:border-white/20 hover:bg-white/[0.08] disabled:opacity-50 touch:h-9'
+
+/** Sign in with ChatGPT, so Director runs can take the ChatGPT plan route instead of Azure. */
+function ChatGptPlan() {
+  const [s, setS] = useState<ChatGptStatus | null>(null)
+  const [waiting, setWaiting] = useState(false)
+  const [pasted, setPasted] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  useEffect(() => {
+    chatgptApi.status().then(setS, () => setError('ChatGPT sign-in status unavailable'))
+  }, [])
+  useEffect(() => {
+    if (!waiting) return
+    const poll = window.setInterval(() => {
+      chatgptApi.status().then((n) => {
+        setS(n)
+        if (n.signedIn) setWaiting(false)
+      }, () => undefined)
+    }, 3000)
+    const giveUp = window.setTimeout(() => setWaiting(false), 15 * 60_000)
+    return () => {
+      window.clearInterval(poll)
+      window.clearTimeout(giveUp)
+    }
+  }, [waiting])
+  const act = async (fn: () => Promise<ChatGptStatus>) => {
+    setBusy(true)
+    try {
+      const n = await fn()
+      setS(n)
+      setError(n.note ?? null)
+      if (n.signedIn) {
+        setWaiting(false)
+        setPasted('')
+      }
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Something went wrong; try again')
+    } finally {
+      setBusy(false)
+    }
+  }
+  const signIn = async () => {
+    const tab = window.open('', '_blank') // opened inside the click, so popup blockers let it through
+    setBusy(true)
+    try {
+      const { url } = await chatgptApi.login()
+      if (tab) {
+        tab.opener = null
+        tab.location.href = url
+      } else window.open(url, '_blank', 'noopener')
+      setWaiting(true)
+      setError(null)
+    } catch (e) {
+      tab?.close()
+      setError(e instanceof Error ? e.message : 'Could not start the sign-in')
+    } finally {
+      setBusy(false)
+    }
+  }
+  const hint = 'px-1.5 text-[11px] leading-snug text-white/40'
+  return (
+    <>
+      <div className={sectionCls}>
+        <KeyRound className="size-3" /> ChatGPT plan
+      </div>
+      {!s ? (
+        <p className={cn(hint, 'py-1')}>{error ?? 'Loading…'}</p>
+      ) : s.signedIn ? (
+        <div className="space-y-1.5 px-1.5 py-1">
+          <div className="flex items-center gap-2">
+            <span className="min-w-0 flex-1 truncate text-[12.5px] text-white/85">{s.email ?? 'Signed in'}</span>
+            <button type="button" className={smallBtnCls} disabled={busy} onClick={() => void act(chatgptApi.logout)}>
+              Sign out
+            </button>
+          </div>
+          {!s.planUsage ? (
+            <p className="text-[11px] leading-snug text-amber-200/80">ChatGPT plan usage was not granted at sign-in. Sign out and in again to allow it.</p>
+          ) : s.paused ? (
+            <div className="flex items-start gap-2">
+              <p className="min-w-0 flex-1 text-[11px] leading-snug text-amber-200/80">
+                Paused: {s.paused.reason}. Director runs on the ChatGPT plan route stop until you resume; switch them to Azure meanwhile.
+              </p>
+              <button type="button" className={smallBtnCls} disabled={busy} onClick={() => void act(chatgptApi.resume)}>
+                Resume
+              </button>
+            </div>
+          ) : (
+            <p className="flex items-start gap-1.5 text-[11px] leading-snug text-white/45">
+              <span className="mt-[5px]">
+                <Dot tone="ok" />
+              </span>
+              <span>Ready. Pick the ChatGPT plan route for GPT-6.1 Sol in the Director. There is no fallback: when the plan runs out, the run stops until you switch it to Azure.</span>
+            </p>
+          )}
+          <a href={s.usageUrl} target="_blank" rel="noopener noreferrer" className="inline-block text-[11px] text-accent/80 hover:text-accent">
+            Manage usage
+          </a>
+        </div>
+      ) : (
+        <div className="space-y-1.5 px-1.5 py-1">
+          <p className="text-[11px] leading-snug text-white/40">
+            Director runs can take a ChatGPT plan route (Plus or Pro) instead of Azure.
+            {s.needsSignIn && <span className="block pt-0.5 text-amber-200/80">{s.needsSignIn}</span>}
+          </p>
+          <button type="button" className={smallBtnCls} disabled={busy} onClick={() => void signIn()}>
+            Sign in with ChatGPT
+          </button>
+          {waiting && (
+            <div className="space-y-1">
+              <p className="text-[11px] leading-snug text-white/40">
+                Finish in the new tab. It returns to {new URL(s.redirectUri).host}; if that page does not load (the port is not forwarded to this computer), paste its
+                address here:
+              </p>
+              <div className="flex gap-1.5">
+                <input
+                  value={pasted}
+                  onChange={(e) => setPasted(e.target.value)}
+                  placeholder={`${s.redirectUri}?code=…`}
+                  className="h-7 min-w-0 flex-1 rounded-md border border-white/[0.08] bg-white/[0.03] px-2 text-[11.5px] text-white/85 outline-none focus:border-accent/50 touch:h-9"
+                />
+                <button type="button" className={smallBtnCls} disabled={busy || !pasted.includes('code=')} onClick={() => void act(() => chatgptApi.callback(pasted))}>
+                  Finish
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+      {s && error && <p className={cn(hint, 'pb-1 text-amber-200/80')}>{error}</p>}
+    </>
+  )
+}
+
 /** Model, reasoning effort and per-feature thinking, shown under the LLM status. */
 function LlmControls({ state }: { state: LlmState }) {
   const s = state.settings
   if (!s) return <div className="px-2.5 py-2 text-[11.5px] text-white/40">{state.error ?? (isMock ? 'Not available in mock mode' : 'Loading…')}</div>
   const model = s.options.models.find((m) => m.id === s.llm.model)
   const hosted = !!model?.efforts
-  const section = 'flex items-center gap-1.5 px-1.5 pt-2 pb-1 text-[10.5px] font-medium tracking-wide text-white/35 uppercase'
   const groups = [...new Set(s.options.models.map((m) => m.group))]
   return (
     <div className="px-1 pb-1">
-      <div className={section}>
+      <div className={sectionCls}>
         <Cpu className="size-3" /> Model
       </div>
       <div role="radiogroup" aria-label="LLM model" className="px-0.5">
@@ -90,7 +225,7 @@ function LlmControls({ state }: { state: LlmState }) {
           {!model?.video && ' Reference videos are always watched by Qwen (this model takes no video).'}
         </p>
       )}
-      <div className={section}>
+      <div className={sectionCls}>
         <Lock className="size-3" /> Confidential
       </div>
       <div className="flex items-start gap-3 rounded-lg px-1.5 py-1.5">
@@ -103,7 +238,7 @@ function LlmControls({ state }: { state: LlmState }) {
           <Switch label="Confidential mode" checked={s.llm.confidential} onChange={(v) => void state.patch({ confidential: v })} />
         </span>
       </div>
-      <div className={section}>
+      <div className={sectionCls}>
         <Brain className="size-3" /> Thinking effort
       </div>
       <div className="px-1">
@@ -120,7 +255,7 @@ function LlmControls({ state }: { state: LlmState }) {
             : 'Qwen thinks or not, with no levels; the effort applies to the hosted models.'}
         </p>
       </div>
-      <div className={section}>Think for</div>
+      <div className={sectionCls}>Think for</div>
       {THINKING_ROWS.map((r) => (
         <div key={r.use} className="flex items-start gap-3 rounded-lg px-1.5 py-1.5">
           <div className="min-w-0 flex-1">
@@ -132,6 +267,7 @@ function LlmControls({ state }: { state: LlmState }) {
           </span>
         </div>
       ))}
+      <ChatGptPlan />
       {state.error && <div className="px-1.5 pb-1 text-[11px] text-amber-200/80">{state.error}</div>}
     </div>
   )
@@ -264,6 +400,16 @@ function StatusPopover({ pills, mock, llm }: { pills: PillInfo[]; mock: boolean;
               <LlmControls state={llm} />
             </div>
           )}
+          {REPORT_URL && (
+            <a
+              href={REPORT_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="flex items-center gap-2 border-t border-white/[0.06] px-2.5 py-2.5 text-[12.5px] font-medium text-white/75 hover:text-white sm:hidden"
+            >
+              <FileText className="size-3.5" /> QA report
+            </a>
+          )}
           {mock && <div className="border-t border-white/[0.06] px-2.5 py-2 text-[11.5px] text-sky-200/80">Mock mode — renders are simulated</div>}
         </div>
       )}
@@ -293,14 +439,16 @@ function ViewSwitch({ value, onChange }: { value: AppView; onChange: (v: AppView
             type="button"
             role="tab"
             aria-selected={active}
+            aria-label={label}
+            title={label}
             onClick={() => onChange(v)}
             className={cn(
               'inline-flex h-full items-center gap-1.5 rounded-md px-2 text-[12.5px] font-medium transition sm:px-2.5',
               active ? 'bg-white/[0.11] text-white shadow-sm shadow-black/40' : 'text-white/50 hover:bg-white/[0.04] hover:text-white/85',
             )}
           >
-            <Icon className={cn('size-3.5', active && 'text-accent')} />
-            {label}
+            <Icon className={cn('size-3.5 shrink-0', active && 'text-accent')} />
+            <span className={cn(!active && 'max-sm:hidden')}>{label}</span>
           </button>
         )
       })}
@@ -357,7 +505,7 @@ export function TopBar({
     health.status === 'ok' && !connected ? [{ label: 'Live updates paused', tone: 'idle', tip: 'Reconnecting to /ws…' }, ...pills] : pills
 
   return (
-    <header className="sticky top-0 z-40 flex min-h-14 shrink-0 items-center justify-between border-b border-white/[0.06] bg-ink/80 px-3 pt-[max(0.5rem,env(safe-area-inset-top))] pb-2 backdrop-blur-xl sm:px-5">
+    <header className="sticky top-0 z-[65] flex min-h-14 shrink-0 items-center justify-between border-b border-white/[0.06] bg-ink/80 px-3 pt-[max(0.5rem,env(safe-area-inset-top))] pb-2 backdrop-blur-xl sm:px-5">
       <a href={mock ? '/?mock=1' : '/'} className="flex shrink-0 items-center gap-2.5 rounded-lg" aria-label="H3 Studio home">
         <span className="flex size-7 items-center justify-center rounded-lg bg-accent text-[12px] font-black tracking-tight text-accent-ink shadow-[0_0_24px_-4px_rgb(198_255_61/0.6)]">
           H3
@@ -371,7 +519,7 @@ export function TopBar({
           </span>
         )}
       </a>
-      <nav className="mr-auto ml-2.5 flex items-center gap-2 border-l border-white/[0.07] pl-2.5 sm:ml-4 sm:pl-4" aria-label="Studio">
+      <nav className="mr-auto ml-2.5 flex min-w-0 items-center gap-2 border-l border-white/[0.07] pl-2.5 sm:ml-4 sm:pl-4" aria-label="Studio">
         <ViewSwitch value={view} onChange={onViewChange} />
         <button
           type="button"
@@ -391,14 +539,14 @@ export function TopBar({
             rel="noopener noreferrer"
             aria-label="QA report"
             title="Before vs after QA report"
-            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-white/[0.08] bg-white/[0.03] px-2.5 text-[12.5px] font-medium text-white/75 transition hover:border-white/15 hover:bg-white/[0.07] hover:text-white max-sm:w-8 max-sm:justify-center max-sm:px-0 touch:h-10 max-sm:touch:w-10"
+            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-white/[0.08] bg-white/[0.03] px-2.5 text-[12.5px] font-medium text-white/75 transition hover:border-white/15 hover:bg-white/[0.07] hover:text-white max-sm:hidden touch:h-10"
           >
             <FileText className="size-3.5 shrink-0" />
-            <span className="max-sm:hidden">Report</span>
+            Report
           </a>
         )}
       </nav>
-      <div className="ml-2 lg:hidden">
+      <div className="ml-2 shrink-0 lg:hidden">
         <StatusPopover pills={allPills} mock={mock} llm={llm} />
       </div>
       <div className="ml-3 flex min-w-0 flex-wrap items-center justify-end gap-1.5 max-lg:hidden">

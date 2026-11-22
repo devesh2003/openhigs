@@ -21,7 +21,13 @@ const errMsg = (e: unknown, fallback: string) => (e instanceof Error && e.messag
 let clipCounter = 0
 
 const viewFromHash = (): AppView =>
-  window.location.hash === '#studio' ? 'studio' : window.location.hash === '#inpaint' ? 'inpaint' : 'generate'
+  window.location.hash === '#studio'
+    ? 'studio'
+    : window.location.hash === '#inpaint'
+      ? 'inpaint'
+      : new URLSearchParams(window.location.search).has('project')
+        ? 'studio'
+        : 'generate'
 
 /** Active workspace, mirrored in the URL hash (`#studio`, `#inpaint`). */
 function useView() {

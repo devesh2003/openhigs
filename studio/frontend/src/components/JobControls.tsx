@@ -183,6 +183,7 @@ export function DeleteButton({
   className?: string
 }) {
   const [armed, setArmed] = useState(false)
+  const armedAt = useRef(0)
   useEffect(() => {
     if (!armed) return
     const t = setTimeout(() => setArmed(false), 3000)
@@ -193,10 +194,14 @@ export function DeleteButton({
       type="button"
       onClick={(e) => {
         e.stopPropagation()
-        if (armed) {
+        if (!armed) {
+          armedAt.current = e.timeStamp
+          setArmed(true)
+        } else if (e.timeStamp - armedAt.current > 400) {
+          // a double-click must not arm and confirm in one go
           setArmed(false)
           onConfirm()
-        } else setArmed(true)
+        }
       }}
       onBlur={() => setArmed(false)}
       aria-label={armed ? 'Confirm delete' : 'Delete'}

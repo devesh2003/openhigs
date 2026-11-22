@@ -31,6 +31,37 @@ export function sec(s: number | null | undefined, digits = 1): string {
   return `${parseFloat(s.toFixed(digits))}`
 }
 
+/** A subject @handle the way the backend stores it: accents dropped ("émile" -> "emile"), anything but
+ *  letters, digits, - and _ turned into "-", at most 32 characters. `typing` keeps a trailing "-". */
+export function toHandle(raw: string, typing = false): string {
+  const h = raw
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/^@/, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, '-')
+    .replace(/^[-_]+/, '')
+    .slice(0, 32)
+  return typing ? h : h.replace(/[-_]+$/, '')
+}
+
+const MENTION = /(?<![A-Za-z0-9_.-])@([A-Za-z0-9][A-Za-z0-9_-]{0,31})/g
+const LINE_MARKERS = new Set(['speaks', 'narrates'])
+
+/** @handles in `text` (and on `shots`) that name no subject: they are silently dropped from briefs. */
+export function unknownHandles(text: string, known: string[], shots: { subjects: string[] }[] = []): string[] {
+  const have = new Set(known)
+  const seen = new Set<string>()
+  for (const m of text.matchAll(MENTION)) seen.add(m[1].toLowerCase())
+  for (const s of shots) for (const h of s.subjects) seen.add(h.toLowerCase())
+  return [...seen].filter((h) => !have.has(h) && !LINE_MARKERS.has(h))
+}
+
+/** "1 take", "3 takes" */
+export function countOf(n: number, noun: string): string {
+  return `${n} ${noun}${n === 1 ? '' : 's'}`
+}
+
 export function clipSeconds(clip: Clip): number {
   return Math.max(0, clip.endS - clip.startS)
 }

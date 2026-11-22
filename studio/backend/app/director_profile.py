@@ -14,7 +14,7 @@ import shutil
 import sys
 from pathlib import Path
 
-from . import config
+from . import chatgpt_auth, config
 
 PROFILE = "director"
 DIRECTOR_DIR = config.BACKEND_DIR / "director"
@@ -29,10 +29,14 @@ MCP_ENV = ("STUDIO_URL", "STUDIO_AGENT_TOKEN", "STUDIO_PROJECT_ID", "STUDIO_RUN_
 # provider, the studio's pass-through (app/director_llm.py), because Codex will not change a thread's
 # provider on resume: so a run can switch model between turns. `upstream` is where the pass-through sends
 # it. Text-only models get frames as local vision-model descriptions (STUDIO_DIRECTOR_VISION=0).
+# `routes`: where else the run may send the model, chosen per run and changeable between turns; the
+# `chatgpt` route is the signed-in ChatGPT plan (app/chatgpt_auth.py), with no fallback to Azure.
 PROVIDER = "studio_llm"
+ROUTES = {"azure": "Azure", "chatgpt": "ChatGPT plan"}
+DEFAULT_ROUTE = "azure"
 MODELS: tuple[dict, ...] = (
-    {"id": "gpt-6.1-sol", "label": "GPT-6.1 Sol", "upstream": "azure", "vision": True,
-     "context": 272000, "compact": 150000, "effort": "medium", "note": "Azure; sees frames"},
+    {"id": "gpt-6.1-sol", "label": "GPT-6.1 Sol", "upstream": "azure", "routes": ("azure", "chatgpt"), "vision": True,
+     "context": 272000, "compact": 150000, "effort": "medium", "note": "Azure or your ChatGPT plan; sees frames"},
     {"id": "Kimi-K3.1-Pro", "label": "Kimi K3.1 Pro", "upstream": "azure_compat", "vision": False,
      "context": 200000, "compact": 160000, "effort": None, "note": "Azure; frames described by local Qwen VL"},
     {"id": "DeepSeek-V4.1-Flash-1017", "label": "DeepSeek V4.1 Flash", "upstream": "azure_compat", "vision": False,
@@ -59,11 +63,45 @@ def model_overrides(model_id: str | None, provider: str = PROVIDER) -> list[str]
     return out
 
 
+def upstream(m: dict, route: str | None) -> str:
+    """Where the pass-through sends the model on this route (ValueError when the model has no such route)."""
+    routes = m.get("routes", ())
+    if not route or (route == DEFAULT_ROUTE and route not in routes):
+        return m["upstream"]   # models without routes go where they always go
+    if route not in routes:
+        raise ValueError(f"{m['label']} has no {ROUTES.get(route, route)} route")
+    return route
+
+
+def unavailable(m: dict, route: str | None = None) -> str | None:
+    """Why a model (on a route) cannot take a run now, or None."""
+    up = upstream(m, route)
+    if up.startswith("azure"):
+        return None if config.AZURE_OPENAI_BASE_URL and config.AZURE_API_KEY else "no Azure key in .env"
+    if up == "local":
+        return None if config.LLM_BASE_URL else "no local LLM configured"
+    s = chatgpt_auth.status()
+    if not s["signedIn"]:
+        return s["needsSignIn"] or "sign in with ChatGPT first (LLM settings)"
+    if not s["planUsage"]:
+        return "ChatGPT plan usage was not granted at sign-in"
+    if s["paused"]:
+        return f"ChatGPT plan paused: {s['paused']['reason']} (resume it in LLM settings)"
+    slugs = chatgpt_auth.cached_slugs()
+    if slugs is not None and m["id"] not in slugs:
+        return f"{m['id']} is not offered to this ChatGPT account"
+    return None
+
+
 def available_models() -> list[dict]:
-    azure = bool(config.AZURE_OPENAI_BASE_URL and config.AZURE_API_KEY)
-    return [{**{k: m[k] for k in ("id", "label", "vision", "note")},
-             "available": azure if m["upstream"].startswith("azure") else bool(config.LLM_BASE_URL),
-             "default": m["id"] == DEFAULT_MODEL} for m in MODELS]
+    out = []
+    for m in MODELS:
+        why = unavailable(m)
+        routes = [{"id": r, "label": ROUTES[r], "reason": (w := unavailable(m, r)), "available": w is None}
+                  for r in m.get("routes", ())]
+        out.append({**{k: m[k] for k in ("id", "label", "vision", "note")}, "available": why is None,
+                    "reason": why, "routes": routes, "default": m["id"] == DEFAULT_MODEL})
+    return out
 
 
 def codex_home() -> Path:
@@ -101,7 +139,7 @@ args = ["-c", {_q(f'source {config.ENV_FILE} && printf "%s" "$AZURE_API_KEY"')}]
 refresh_interval_ms = 0
 
 [model_providers.studio_llm]
-name = "Director models via the studio (Azure GPT, Kimi, DeepSeek; local Qwen)"
+name = "Director models via the studio (Azure GPT, Kimi, DeepSeek; GPT on the ChatGPT plan; local Qwen)"
 base_url = "http://127.0.0.1:{config.STUDIO_PORT}/api/director-llm/v1"
 wire_api = "responses"
 supports_websockets = false

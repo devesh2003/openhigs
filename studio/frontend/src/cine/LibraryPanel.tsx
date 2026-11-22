@@ -3,7 +3,8 @@ import { AudioLines, Box, ChevronDown, Film, MapPin, Mic, Package, Palette, Pin,
 import type { Asset } from '../api'
 import type { StudioPickRequest } from '../components/AssetLibrary'
 import { DeleteButton } from '../components/JobControls'
-import { cn, sanitizeName } from '../lib/utils'
+import { cn } from '../lib/utils'
+import { toHandle } from './lib'
 import type { StudioApi } from './useStudio'
 import type { Subject, SubjectKind } from './types'
 import { Btn, EmptyState, inputCls, SectionTitle, Select, TextField, Thumb } from './ui'
@@ -89,8 +90,9 @@ function SubjectCard({ subject, studio, onPickAssets }: { subject: Subject; stud
               ariaLabel="Handle"
               value={subject.handle}
               onCommit={(v) => {
-                const h = sanitizeName(v.replace(/^@/, ''))
-                if (h && h !== subject.handle) update({ handle: h })
+                const h = toHandle(v)
+                if (h === subject.handle) return Promise.resolve(null)
+                return h ? studio.updateSubject(subject.id, { handle: h }) : Promise.resolve(null)
               }}
             />
             <Select
@@ -274,7 +276,7 @@ function NewSubject({ studio, onDone }: { studio: StudioApi; onDone: () => void 
   const [kind, setKind] = useState<SubjectKind>('character')
   const busy = studio.isBusy('subject:new')
   const submit = async () => {
-    const h = sanitizeName(handle.replace(/^@/, ''))
+    const h = toHandle(handle)
     if (!h) return
     const s = await studio.createSubject({ handle: h, kind })
     if (s) {
@@ -298,7 +300,7 @@ function NewSubject({ studio, onDone }: { studio: StudioApi; onDone: () => void 
           aria-label="New subject handle"
           placeholder="maya"
           spellCheck={false}
-          onChange={(e) => setHandle(sanitizeName(e.target.value.replace(/\s/g, '-')).slice(0, 32))}
+          onChange={(e) => setHandle(toHandle(e.target.value, true))}
           className={inputCls}
         />
       </div>
