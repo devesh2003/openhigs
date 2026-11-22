@@ -157,9 +157,12 @@ fi
 for f in /etc/nginx/openhigs.d/*.conf; do
   [ -f "$f" ] && cp "$f" "$SYS/nginx/" && echo "  nginx extra locations: $(basename "$f")"
 done
+# Units that run something from the backed-up folders or the repo (setup.sh installs the openhigs-* ones).
+printf "$ROOT/%s\n" "${paths[@]}" > "$STAGE/unit-paths"
+echo "$H3_ROOT/" >> "$STAGE/unit-paths"
 for u in /etc/systemd/system/*.service; do
   case "$(basename "$u")" in openhigs-*) continue ;; esac
-  grep -q "$ROOT/" "$u" && cp "$u" "$SYS/units/" && echo "  systemd unit: $(basename "$u")"
+  grep -qFf "$STAGE/unit-paths" "$u" && cp "$u" "$SYS/units/" && echo "  systemd unit: $(basename "$u")"
 done
 
 log "Writing manifest"
