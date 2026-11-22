@@ -33,7 +33,7 @@ Browser :80 ──> nginx ──> static UI
 | GPU | 1x NVIDIA H100 80 GB (or another >= 80 GB card; tested on H100 SXM) |
 | Driver | NVIDIA >= 580 (CUDA 13 runtime), `nvidia-smi` working |
 | OS | Ubuntu 22.04 or 24.04, a user with sudo |
-| Disk | ~250 GB free (weights ~170 GB, environments ~40 GB) |
+| Disk | ~275 GB free (weights ~195 GB, environments ~40 GB), plus the size of a backup if you restore one |
 | RAM | 128 GB+ recommended (quantization and model offload) |
 | Network | Inbound TCP 80 (UI) and 8000 (LLM API) if you want them public |
 
@@ -46,8 +46,10 @@ cd openhigs
 ```
 
 That's it. The script is idempotent: re-run it any time, or after a failure, and it picks up where it
-stopped. On a fresh H100 box it takes roughly 1.5-2 hours, most of it the ~150 GB download and the
-~50 minute LLM quantization. To skip the quantization and use a pinned community AWQ build instead:
+stopped. On a fresh H100 box it takes roughly 1.5-2 hours, most of it the ~175 GB download and the
+~50 minute LLM quantization. Moving from another server? Add `--restore <backup folder>` to bring your
+projects, renders and settings along (see [Backup and moving to a new server](#backup-and-moving-to-a-new-server)).
+To skip the quantization and use a pinned community AWQ build instead:
 
 ```bash
 LLM_QUANTIZE=0 ./setup.sh
@@ -73,7 +75,7 @@ LLM endpoint:  http://<public-ip>:8000/v1  (model qwen3.8-27b-abliterated, key i
 | `llm-quantize` | AWQ W4A16 quantization of Qwen3.8-27B abliterated ([`llm/quantize_awq.py`](llm/quantize_awq.py)); falls back to the community AWQ build if it fails |
 | `studio` | Backend environment, frontend build, workflow unit tests |
 | `director` | The Director agent: Codex CLI (pinned), `director-venv` (OpenCV/insightface metrics and faster-whisper speech-to-text workers) with their face and speech models, and the Codex `director` profile |
-| `services` | Installs and starts `openhigs-vllm`, `openhigs-comfyui`, `openhigs-studio` (systemd) and the nginx site |
+| `services` | Installs and starts `openhigs-vllm`, `openhigs-comfyui`, `openhigs-studio` (systemd) and the nginx site (with a password if `STUDIO_PASSWORD` is set or `/etc/nginx/.studio_htpasswd` exists, plus any server-specific locations in `/etc/nginx/openhigs.d/*.conf`) |
 | `check` | [`scripts/healthcheck.sh`](scripts/healthcheck.sh) |
 
 Run or skip individual steps:
@@ -227,6 +229,7 @@ If you need more room for ComfyUI, set `LLM_KV_DTYPE=fp8` and `LLM_GPU_UTIL=0.30
 | `LLM_HOST` / `LLM_PORT` | `0.0.0.0` / `8000` | Set `LLM_HOST=127.0.0.1` to keep the LLM private |
 | `LLM_GPU_UTIL`, `LLM_KV_DTYPE` | `0.34`, `auto` | vLLM memory |
 | `HTTP_PORT` | `80` | nginx port for the UI |
+| `STUDIO_PASSWORD` | empty | Password for the UI (user `studio`), applied by `./setup.sh --only services` |
 | `STUDIO_PORT` | `8001` | Studio API (localhost) |
 | `SLEEP_LLM_DURING_UPSCALE` | `1` | Free vLLM's VRAM during upscales |
 | `HF_TOKEN` | empty | Optional, faster downloads |
@@ -236,6 +239,66 @@ If you need more room for ComfyUI, set `LLM_KV_DTYPE=fp8` and `LLM_GPU_UTIL=0.30
 | `DIRECTOR_HOME` | `~/director` | Director workspaces and run logs |
 
 Re-run `./setup.sh --only services` after changing ports.
+
+## Backup and moving to a new server
+
+`setup.sh` rebuilds the weights and environments, so a backup only needs the studio's own state
+(about 20 GB after a few weeks of use):
+
+```bash
+scripts/backup.sh                  # writes ~/backups/openhigs-state-<time>/
+```
+
+The backup folder holds `state.tar`, `system/`, `SHA256SUMS` and a `MANIFEST.txt` listing what's inside:
+
+- `studio/data` (projects, scenes, clips, takes, uploads, renders and the database) and `.env`
+- the Director's workspaces (`~/director`) and threads (`~/.codex` sessions and databases)
+- uncommitted code in this repo and its git worktrees, as a patch plus untracked files
+- the UI password (`/etc/nginx/.studio_htpasswd`), server-specific nginx locations
+  (`/etc/nginx/openhigs.d/*.conf`) and your own systemd units that run from your home folder
+- anything listed in `~/.openhigs-backup-extra`: one path per line, relative to your home folder
+
+It's safe to run while the studio works (databases are copied with SQLite's online backup), but for
+the last backup before shutting a server down, stop the services first so nothing changes under it:
+
+```bash
+sudo systemctl stop openhigs-studio openhigs-comfyui openhigs-vllm   # and your own units that write there
+scripts/backup.sh
+```
+
+Copy the folder off the server and check it, from your laptop:
+
+```bash
+rsync -avP ubuntu@<old-server>:backups/openhigs-state-<time> ~/openhigs-backups/   # re-run to resume
+cd ~/openhigs-backups/openhigs-state-<time> && shasum -a 256 -c SHA256SUMS
+```
+
+To restore, use a server with the same user and home folder (`ubuntu` on Lambda), because the
+Director's run records hold absolute paths, and clone the repo to `~/openhigs`:
+
+```bash
+rsync -avP ~/openhigs-backups/openhigs-state-<time> ubuntu@<new-server>:backups/   # from your laptop
+git clone https://github.com/devesh2003/openhigs.git ~/openhigs                    # on the server
+cd ~/openhigs && ./setup.sh --restore ~/backups/openhigs-state-<time>
+```
+
+`--restore` first verifies the checksums and puts the state back: data, `.env`, the UI password and
+nginx locations, the uncommitted code (re-applied on top of the clone, worktrees recreated). Then the
+normal install runs against it, so dependencies and the UI build match the restored code and the
+services start on your data. Your own systemd units are installed and started last, once vLLM is up.
+Anything already in place is kept as `<name>.pre-restore-<time>`, and re-running the same command
+(say, after a failed download) skips the restore once it has succeeded.
+
+To try a backup without touching a server, restore it into a scratch folder that has a clone in it:
+
+```bash
+git clone https://github.com/devesh2003/openhigs.git ~/restore-test/openhigs
+scripts/restore.sh --target ~/restore-test ~/backups/openhigs-state-<time>
+```
+
+Not in the backup: the weights (downloaded again at the revisions in `models.lock`), ComfyUI's own
+`input/` and `output/` folders (raw copies of studio media), caches, and your GitHub login
+(`gh auth login` again on the new server).
 
 ## Repository layout
 
@@ -250,15 +313,19 @@ studio/backend/app/cine/  cinematic studio: clip planner, shot planner, router, 
 studio/frontend/          React + Vite + Tailwind UI (studio tab in src/cine/)
 deploy/                   service launchers, systemd units, nginx site (templated by setup.sh)
 scripts/healthcheck.sh    health checks
+scripts/backup.sh         back up the studio state
+scripts/restore.sh        restore a backup (setup.sh --restore runs it)
 docs/API.md               studio API contract
 docs/cinematic-studios.md cinematic studio design (scene studio, long video create/edit)
 ```
 
 ## Security notes
 
-The UI has no authentication by design; anyone who can reach port 80 can generate. Put it behind a
-firewall, VPN or an auth proxy if the server is public. ComfyUI is bound to localhost only. The LLM
-endpoint requires the API key in `.env`.
+The UI has no login of its own. Set `STUDIO_PASSWORD` in `.env` (then `./setup.sh --only services`)
+to put nginx basic auth in front of it, or keep it behind a firewall, VPN or auth proxy; otherwise
+anyone who can reach port 80 can generate. nginx serves only media files from `studio/data`, never the
+database, settings or logs. ComfyUI is bound to localhost only. The LLM endpoint requires the API key
+in `.env`.
 
 ## Licensing
 

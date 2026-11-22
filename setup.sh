@@ -4,6 +4,7 @@
 #   ./setup.sh                    # everything, idempotent (safe to re-run)
 #   ./setup.sh --only models      # a subset: comma-separated step names
 #   ./setup.sh --skip llm-quantize
+#   ./setup.sh --restore DIR      # restore a scripts/backup.sh backup first, then install (new server)
 #
 # Steps: system gpu env models comfyui llm llm-quantize studio director services check
 #
@@ -16,11 +17,12 @@ set -euo pipefail
 H3_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 H3_USER="${H3_USER:-${SUDO_USER:-$(id -un)}}"
 ALL_STEPS="system gpu env models comfyui llm llm-quantize studio director services check"
-ONLY=""; SKIP=""
+ONLY=""; SKIP=""; RESTORE=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --only) ONLY="${2//,/ }"; shift 2 ;;
     --skip) SKIP="${2//,/ }"; shift 2 ;;
+    --restore) RESTORE="$(realpath "${2:?--restore needs a backup folder}")"; shift 2 ;;
     -h|--help) sed -n '2,14p' "$0"; exit 0 ;;
     *) echo "unknown argument: $1"; exit 2 ;;
   esac
@@ -132,7 +134,7 @@ hf_get() {  # dir repo rev files...
 }
 
 step_models() {
-  log "Model weights (~150 GB; resumable, already-downloaded files are skipped)"
+  log "Model weights (~175 GB; resumable, already-downloaded files are skipped)"
   tools_venv
   local pids=() names=() dir repo rev files
   while read -r dir repo rev files; do
@@ -187,7 +189,9 @@ step_comfyui() {
 
   link_model diffusion_models      weights/comfy-h3/diffusion_models/minimax_h3_ref2va_pruned_fp8_scaled.safetensors
   link_model diffusion_models      weights/comfy-h3/diffusion_models/minimax_h3_fl2va_pruned_fp8_scaled.safetensors
+  link_model diffusion_models      weights/singularity/Minimax-h3_Singularity_ref2va_v2_pruned_int8_convrot_r2.safetensors
   link_model text_encoders         weights/comfy-h3/text_encoders/qwen3vl_32b_minimax_h3_int8_convrot.safetensors
+  link_model model_patches         weights/comfy-h3/model_patches/minimax_h3_fun_controlnet_union_2.0_pruned_int8_convrot.safetensors
   link_model vae                   weights/comfy-h3/vae/minimax_h3_video_vae_fp16.safetensors
   link_model vae                   weights/comfy-h3/vae/minimax_h3_audio_vae_fp32.safetensors
   link_model vae                   weights/regen-ic/vae_fast/fast_h3_vae_v2_24l.safetensors
@@ -195,6 +199,7 @@ step_comfyui() {
   link_model loras                 weights/hyperflow-comfy/minimax_h3_hyperflow_8step_v1.0_comfyui_pruned_bf16.safetensors
   link_model loras                 weights/regen-ic/lora/minimax_h3_lms_v1.0_r64.safetensors
   link_model loras                 weights/regen-ic-comfy/minimax_h3_open_regenerate_2k_ic_comfy_bf16.safetensors
+  link_model loras                 weights/community-loras/h3/HMNSFW-Extreme-Realism.safetensors
   link_model latent_upscale_models weights/regen-ic/latent_upsampler/minimax_h3_latent_upscaler_3d_conv_v1_bf16.safetensors
 
   "$py" -c "import torch; assert torch.cuda.is_available(), 'CUDA not available'; print('torch', torch.__version__, torch.cuda.get_device_name(0))" \
@@ -272,8 +277,22 @@ for m in ('small.en', 'small'):
 
 # ---------------------------------------------------------------------------------------------------
 render() {  # template -> stdout
-  sed -e "s|@H3_ROOT@|$H3_ROOT|g" -e "s|@H3_USER@|$H3_USER|g" \
+  sed -e "s|@H3_ROOT@|$H3_ROOT|g" -e "s|@H3_USER@|$H3_USER|g" -e "s|@AUTH@|${NGINX_AUTH:-}|g" \
       -e "s|@HTTP_PORT@|$(envdef HTTP_PORT 80)|g" -e "s|@STUDIO_PORT@|$(envdef STUDIO_PORT 8001)|g" "$1"
+}
+
+nginx_auth() {  # the site's basic-auth line: from STUDIO_PASSWORD in .env, or a password file already in place
+  local pw htpasswd=/etc/nginx/.studio_htpasswd
+  pw="$(envval STUDIO_PASSWORD || true)"
+  if [ -n "$pw" ]; then
+    printf 'studio:%s\n' "$(printf '%s\n' "$pw" | openssl passwd -apr1 -stdin)" | sudo tee "$htpasswd" >/dev/null
+    sudo chown root:www-data "$htpasswd" && sudo chmod 640 "$htpasswd"
+  fi
+  if sudo test -f "$htpasswd"; then
+    echo "auth_basic \"Studio\"; auth_basic_user_file $htpasswd;"
+  else
+    echo "# no password: set STUDIO_PASSWORD in .env and re-run ./setup.sh --only services"
+  fi
 }
 
 step_services() {
@@ -283,6 +302,9 @@ step_services() {
   for unit in "$H3_ROOT"/deploy/systemd/*.service; do
     render "$unit" | sudo tee "/etc/systemd/system/$(basename "$unit")" >/dev/null
   done
+  sudo mkdir -p /etc/nginx/openhigs.d
+  NGINX_AUTH="$(nginx_auth)"
+  [[ "$NGINX_AUTH" == auth_basic* ]] && echo "studio UI password: on (user: studio)" || warn "studio UI has no password (set STUDIO_PASSWORD in .env)"
   render "$H3_ROOT/deploy/nginx/openhigs.conf" | sudo tee /etc/nginx/sites-available/openhigs >/dev/null
   sudo ln -sfn /etc/nginx/sites-available/openhigs /etc/nginx/sites-enabled/openhigs
   sudo rm -f /etc/nginx/sites-enabled/default
@@ -315,9 +337,21 @@ step_check() {
   "$H3_ROOT/scripts/healthcheck.sh"
 }
 
+if [ -n "$RESTORE" ]; then
+  log "Restoring the studio state from $RESTORE"
+  OPENHIGS_SETUP=1 "$H3_ROOT/scripts/restore.sh" --yes --target "$(dirname "$H3_ROOT")" "$RESTORE" \
+    || die "restore failed (see above); fix the problem and re-run"
+fi
+
 for s in $ALL_STEPS; do
   if want "$s"; then "step_${s//-/_}"; fi
 done
+
+if [ -n "$RESTORE" ]; then
+  log "Your own systemd units from the backup"
+  OPENHIGS_SETUP=1 "$H3_ROOT/scripts/restore.sh" --units --target "$(dirname "$H3_ROOT")" "$RESTORE" \
+    || warn "could not start the backed-up units; run scripts/restore.sh --units $RESTORE"
+fi
 
 if want services || want check; then
   ip=$(curl -s -m 5 ifconfig.me || hostname -I | awk '{print $1}')
