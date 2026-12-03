@@ -12,7 +12,7 @@ Block a scene around reusable characters, products, and locations. Edit the shot
 
 ## Try the browser demo
 
-**No GPU, model downloads, server, or provider keys.** Use Node.js 22.12+ and run from a checkout you can access:
+**No GPU, model downloads, backend service, or provider keys.** Use Node.js 22.12+ and run from a checkout you can access:
 
 ```sh
 cd studio/frontend
@@ -77,6 +77,7 @@ The full pipeline is a **single-user Linux workstation or VM install**, not a ma
 | --- | --- |
 | OS | Ubuntu 22.04 or 24.04 with `sudo` |
 | GPU | One NVIDIA H100 80 GB. This is the reference hardware, not a compatibility guarantee for other cards. |
+| Node.js | 22.12+ (recommended). The installer checks only the major version; upgrade older Node 20/22 builds before running it. |
 | Driver | NVIDIA 580 or newer for the CUDA 13 stack; verify that `nvidia-smi` works. |
 | Storage | About 275 GB free for weights, environments, and working space. Allow more for footage and backups. |
 | RAM | 128 GB or more recommended for quantization and offload. |
@@ -139,6 +140,7 @@ scripts/safe-restart.sh
 tail -f logs/studio.log logs/comfyui.log logs/vllm.log
 ```
 
+- **Healthcheck caveats:** With `STUDIO_PASSWORD` set, the current script's unauthenticated nginx probes can report failures even when the Studio is healthy; verify the UI and its requests through the authenticated browser session. If you skipped Director, the script still checks for Codex and its evaluation-worker unit; those failures are expected. Investigate other failures normally.
 - **UI unreachable:** verify the port, SSH tunnel, and nginx service. For an intentional remote reverse proxy, require TLS and authentication across UI, API, media, and WebSocket routes.
 - **Render stalls or runs out of memory:** inspect Studio and ComfyUI logs; start with a shorter clip, fewer takes, or a faster quality preset. Check vLLM allocation before tuning memory settings.
 - **Restoring a previous install:** run [`scripts/backup.sh`](scripts/backup.sh), copy the complete backup privately, and verify its checksums before using `./setup.sh --restore /path/to/backup` on a prepared host. A backup may contain credentials, uploads, projects, and Director history. Do not publish or attach it to an issue; model weights are fetched separately. Only restore a backup you trust, since it can also contain code and service configuration.
