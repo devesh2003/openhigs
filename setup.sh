@@ -88,7 +88,9 @@ step_gpu() {
   local n state; n=$(nvidia-smi -L | wc -l); state=$(fabric_state)
   # Single GPUs carved out of HGX/NVSwitch hosts can sit at Fabric State "In Progress" forever, which
   # makes every CUDA call fail with error 802. One GPU does not need NVLink, so load the driver without it.
-  if [ "$state" = "In Progress" ] && { [ "$n" -eq 1 ] || [ "${H3_NVLINK_DISABLE:-0}" = "1" ]; }; then
+  if [ "$state" = "In Progress" ]; then
+    [ "$n" -eq 1 ] && [ "${H3_NVLINK_DISABLE:-0}" = "1" ] \
+      || die "GPU fabric is not ready. Check with the host operator; opt in to the driver workaround only on a dedicated single-GPU host."
     warn "GPU fabric stuck at 'In Progress' (CUDA error 802); reloading the driver with NVLink disabled"
     echo "options nvidia NVreg_NvLinkDisable=1" | sudo tee /etc/modprobe.d/nvidia-nvlink-disable.conf >/dev/null
     for s in openhigs-vllm openhigs-comfyui; do sudo systemctl stop "$s" 2>/dev/null || true; done
@@ -278,7 +280,7 @@ for m in ('small.en', 'small'):
 # ---------------------------------------------------------------------------------------------------
 render() {  # template -> stdout
   sed -e "s|@H3_ROOT@|$H3_ROOT|g" -e "s|@H3_USER@|$H3_USER|g" -e "s|@AUTH@|${NGINX_AUTH:-}|g" \
-      -e "s|@HTTP_PORT@|$(envdef HTTP_PORT 80)|g" -e "s|@STUDIO_PORT@|$(envdef STUDIO_PORT 8001)|g" "$1"
+      -e "s|@HTTP_PORT@|$(envdef HTTP_PORT 8080)|g" -e "s|@STUDIO_PORT@|$(envdef STUDIO_PORT 8001)|g" "$1"
 }
 
 nginx_auth() {  # the site's basic-auth line: from STUDIO_PASSWORD in .env, or a password file already in place
@@ -307,12 +309,11 @@ step_services() {
   [[ "$NGINX_AUTH" == auth_basic* ]] && echo "studio UI password: on (user: studio)" || warn "studio UI has no password (set STUDIO_PASSWORD in .env)"
   render "$H3_ROOT/deploy/nginx/openhigs.conf" | sudo tee /etc/nginx/sites-available/openhigs >/dev/null
   sudo ln -sfn /etc/nginx/sites-available/openhigs /etc/nginx/sites-enabled/openhigs
-  sudo rm -f /etc/nginx/sites-enabled/default
 
-  # nginx (www-data) serves the built UI and media straight from the repo.
+  # nginx (www-data) only needs access to the built UI; Studio serves media.
   local d="$H3_ROOT"
   while [ "$d" != "/" ]; do sudo chmod o+x "$d"; d="$(dirname "$d")"; done
-  chmod -R o+rX "$H3_ROOT/studio/frontend/dist" "$H3_ROOT/studio/data"
+  chmod -R o+rX "$H3_ROOT/studio/frontend/dist"
 
   sudo systemctl daemon-reload
   sudo systemctl enable -q openhigs-vllm openhigs-comfyui openhigs-studio nginx
@@ -354,8 +355,7 @@ if [ -n "$RESTORE" ]; then
 fi
 
 if want services || want check; then
-  ip=$(curl -s -m 5 ifconfig.me || hostname -I | awk '{print $1}')
   log "Done"
-  echo "Studio UI:     http://$ip:$(envdef HTTP_PORT 80)/"
-  echo "LLM endpoint:  http://$ip:$(envdef LLM_PORT 8000)/v1  (model $(envval LLM_MODEL), key in .env)"
+  echo "Studio UI:     http://127.0.0.1:$(envdef HTTP_PORT 8080)/"
+  echo "LLM endpoint:  http://127.0.0.1:$(envdef LLM_PORT 8000)/v1  (model $(envval LLM_MODEL), key in .env)"
 fi

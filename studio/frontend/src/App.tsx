@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { api, inpaintApi, isMock, lookupUpload, type Asset, type Job, type Resolution, type Upload, type UpscaleResolution } from './api'
+import { api, inpaintApi, isDemoOnly, isMock, lookupUpload, type Asset, type Job, type Resolution, type Upload, type UpscaleResolution } from './api'
 import type { PickAssets } from './cine/LibraryPanel'
 import { StudioView } from './cine/StudioView'
 import { AssetLibrary, type LibraryRequest } from './components/AssetLibrary'
@@ -21,7 +21,7 @@ const errMsg = (e: unknown, fallback: string) => (e instanceof Error && e.messag
 let clipCounter = 0
 
 const viewFromHash = (): AppView =>
-  window.location.hash === '#studio' ? 'studio' : window.location.hash === '#inpaint' ? 'inpaint' : 'generate'
+  isDemoOnly ? (window.location.hash === '#generate' ? 'generate' : 'studio') : window.location.hash === '#studio' ? 'studio' : window.location.hash === '#inpaint' ? 'inpaint' : 'generate'
 
 /** Active workspace, mirrored in the URL hash (`#studio`, `#inpaint`). */
 function useView() {
@@ -36,9 +36,9 @@ function useView() {
     }
   }, [])
   const setView = useCallback((v: AppView) => {
-    if (v === viewFromHash()) return
+    if ((isDemoOnly && v === 'inpaint') || v === viewFromHash()) return
     const { pathname, search } = window.location
-    window.history.pushState(null, '', v === 'generate' ? `${pathname}${search}` : `${pathname}${search}#${v}`)
+    window.history.pushState(null, '', v === 'generate' && !isDemoOnly ? `${pathname}${search}` : `${pathname}${search}#${v}`)
     setViewState(v)
   }, [])
   return [view, setView] as const

@@ -266,7 +266,9 @@ export function resolveStyle(style: string | null | undefined, config: Config): 
   return def && options.some((s) => s.id === def) ? def : (options[0]?.id ?? 'commercial')
 }
 
-export const isMock =
+export const isDemoOnly = import.meta.env.VITE_DEMO_ONLY === '1'
+
+export const isMock = isDemoOnly ||
   typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('mock') === '1'
 
 function errorMessage(body: unknown): string | null {

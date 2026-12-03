@@ -1,6 +1,7 @@
 /* In-browser mock backend, enabled with `?mock=1`. Never loaded otherwise. */
 import {
   DEFAULT_CONFIG,
+  isDemoOnly,
   ApiError,
   type Asset,
   type Client,
@@ -311,6 +312,28 @@ function inUseByActiveJob(id: string): boolean {
     if (p.start_frame === id || p.end_frame === id || p.references.some((r) => r.upload_id === id)) return true
   }
   return false
+}
+
+const DEMO_EXAMPLES = [
+  ['first-light-1', 'Forest Approach — a blue-hour aerial move over a lone car on a foggy evergreen road.'],
+  ['first-light-2', 'Water on Asphalt — track the rear wheel as it cuts through a shallow puddle.'],
+  ['first-light-3', 'The Overlook — hold on the slate-blue car with a fog-filled valley behind it.'],
+] as const
+
+if (isDemoOnly) {
+  DEMO_EXAMPLES.forEach(([id, prompt], idx) => {
+    const stamp = new Date(Date.now() - (idx + 1) * 60000).toISOString()
+    jobs.set(id, {
+      id, kind: 'draft', parent_id: null, status: 'done', progress: 1, stage: null,
+      queue_position: null, brief: 'Synthetic demo job. No live model generated this clip.',
+      params: { prompt, enhance: true, duration_s: 5, aspect: '16:9', quality: 'standard',
+        takes: 1, seed: idx + 42, music: 'auto', creativity: 'balanced', shots: 'auto',
+        references: [], start_frame: null, end_frame: null },
+      seed: idx + 42, width: 960, height: 540, frames: 96, duration_s: 4,
+      video_url: '/demo/' + id + '.mp4', thumb_url: '/demo/' + id + '.jpg', resolution: '540p',
+      error: null, created_at: stamp, finished_at: stamp, elapsed_s: 5, upscales: [],
+    })
+  })
 }
 
 export const mockClient: Client = {

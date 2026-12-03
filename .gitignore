@@ -30,3 +30,12 @@ __pycache__/
 dist.next/
 dist.prev/
 asr-venv/
+
+# Credentials, local overrides and private migration backups
+.env.*
+!.env.example
+*.pem
+*.key
+*.htpasswd
+/openhigs-state-*/
+/backups/
