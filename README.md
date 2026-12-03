@@ -41,6 +41,19 @@ A project holds the visual ingredients of a film. A scene turns them into an edi
 
 ![The First Light shot list with three clips and their references](docs/screenshots/shot-list.jpg)
 
+### Cinema Studio in motion
+
+**References and shot planning.** Open the vehicle's reference board, then select clips to see their shot and reference details.
+
+![Cinema Studio walkthrough: open the reference board and select shots on the timeline](docs/screenshots/references-and-shots.gif)
+
+<details>
+<summary>Watch take selection and the assembled scene cut (8 seconds)</summary>
+
+![Cinema Studio walkthrough: switch from a selected take to the assembled cut and play it](docs/screenshots/takes-and-scene-cut.gif)
+
+</details>
+
 | Step | What you control |
 | --- | --- |
 | **1. Build the library** | Give characters, products, props, locations, and looks reusable `@handles`. Attach reference images, clips, or a voice sample, and record distinguishing details once. |
