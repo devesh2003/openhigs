@@ -355,8 +355,7 @@ if [ -n "$RESTORE" ]; then
 fi
 
 if want services || want check; then
-  ip=$(curl -s -m 5 ifconfig.me || hostname -I | awk '{print $1}')
   log "Done"
-  echo "Studio UI:     http://$ip:$(envdef HTTP_PORT 8080)/"
-  echo "LLM endpoint:  http://$ip:$(envdef LLM_PORT 8000)/v1  (model $(envval LLM_MODEL), key in .env)"
+  echo "Studio UI:     http://127.0.0.1:$(envdef HTTP_PORT 8080)/"
+  echo "LLM endpoint:  http://127.0.0.1:$(envdef LLM_PORT 8000)/v1  (model $(envval LLM_MODEL), key in .env)"
 fi

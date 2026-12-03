@@ -1,3 +1,4 @@
+import { isDemoOnly } from '../api'
 /* The Director agent: run types and the /api/studio director endpoints (backend: app/agent_runner.py). */
 
 import { ApiError } from '../api'
@@ -96,6 +97,12 @@ export interface StartOptions {
 }
 
 async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+  if (isDemoOnly) {
+    if (method === 'GET' && path === '/director/models') return { models: [] } as T
+    if (method === 'GET' && path.endsWith('/director/runs')) return { runs: [] } as T
+    throw new Error('Director runs are disabled in this preview.')
+  }
+
   let res: Response
   try {
     res = await fetch(`/api/studio${path}`, {

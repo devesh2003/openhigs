@@ -315,9 +315,9 @@ function inUseByActiveJob(id: string): boolean {
 }
 
 const DEMO_EXAMPLES = [
-  ['bottle', 'Slow push toward a glass bottle on wet slate, soft teal rim light, condensation in macro.'],
-  ['lamp', 'A warm desk lamp powers on in a quiet room. Hold on the pool of light.'],
-  ['terrain', 'Wide tracking shot across layered ridgelines at blue hour. Keep the silhouette still.'],
+  ['first-light-1', 'Forest Approach — a blue-hour aerial move over a lone car on a foggy evergreen road.'],
+  ['first-light-2', 'Water on Asphalt — track the rear wheel as it cuts through a shallow puddle.'],
+  ['first-light-3', 'The Overlook — hold on the slate-blue car with a fog-filled valley behind it.'],
 ] as const
 
 if (isDemoOnly) {
@@ -329,8 +329,8 @@ if (isDemoOnly) {
       params: { prompt, enhance: true, duration_s: 5, aspect: '16:9', quality: 'standard',
         takes: 1, seed: idx + 42, music: 'auto', creativity: 'balanced', shots: 'auto',
         references: [], start_frame: null, end_frame: null },
-      seed: idx + 42, width: 1344, height: 768, frames: 124, duration_s: 124 / 24,
-      video_url: '/demo/' + id + '.mp4', thumb_url: '/demo/' + id + '.svg', resolution: '768p',
+      seed: idx + 42, width: 960, height: 540, frames: 96, duration_s: 4,
+      video_url: '/demo/' + id + '.mp4', thumb_url: '/demo/' + id + '.jpg', resolution: '540p',
       error: null, created_at: stamp, finished_at: stamp, elapsed_s: 5, upscales: [],
     })
   })

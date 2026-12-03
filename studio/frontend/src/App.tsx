@@ -21,7 +21,7 @@ const errMsg = (e: unknown, fallback: string) => (e instanceof Error && e.messag
 let clipCounter = 0
 
 const viewFromHash = (): AppView =>
-  isDemoOnly ? 'generate' : window.location.hash === '#studio' ? 'studio' : window.location.hash === '#inpaint' ? 'inpaint' : 'generate'
+  isDemoOnly ? (window.location.hash === '#generate' ? 'generate' : 'studio') : window.location.hash === '#studio' ? 'studio' : window.location.hash === '#inpaint' ? 'inpaint' : 'generate'
 
 /** Active workspace, mirrored in the URL hash (`#studio`, `#inpaint`). */
 function useView() {
@@ -36,9 +36,9 @@ function useView() {
     }
   }, [])
   const setView = useCallback((v: AppView) => {
-    if (isDemoOnly || v === viewFromHash()) return
+    if ((isDemoOnly && v === 'inpaint') || v === viewFromHash()) return
     const { pathname, search } = window.location
-    window.history.pushState(null, '', v === 'generate' ? `${pathname}${search}` : `${pathname}${search}#${v}`)
+    window.history.pushState(null, '', v === 'generate' && !isDemoOnly ? `${pathname}${search}` : `${pathname}${search}#${v}`)
     setViewState(v)
   }, [])
   return [view, setView] as const

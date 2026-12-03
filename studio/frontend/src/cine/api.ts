@@ -1,6 +1,6 @@
 /* Typed client for the cinematic studio endpoints (/api/studio). See src/cine/types.ts */
 
-import { ApiError } from '../api'
+import { ApiError, isDemoOnly } from '../api'
 import type {
   AudioSpec,
   CutResolution,
@@ -54,6 +54,14 @@ function detailMessage(detail: unknown): string | null {
 }
 
 async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+  if (isDemoOnly) {
+    if (method !== 'GET') throw new StudioApiError('This preview is read-only. Run the self-hosted Studio to edit or render.', 403, null)
+    const { readStudioDemo } = await import('./demo')
+    const demo = readStudioDemo(path)
+    if (demo === undefined) throw new StudioApiError('This view needs the self-hosted Studio backend.', 404, null)
+    return demo as T
+  }
+
   let res: Response
   try {
     res = await fetch(`${BASE}${path}`, {

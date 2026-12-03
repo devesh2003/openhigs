@@ -285,7 +285,7 @@ const VIEWS: Array<{ value: AppView; label: string; icon: typeof Sparkles }> = [
 function ViewSwitch({ value, onChange }: { value: AppView; onChange: (v: AppView) => void }) {
   return (
     <div role="tablist" aria-label="Workspace" className="flex h-8 items-center rounded-lg border border-white/[0.08] bg-white/[0.03] p-0.5 touch:h-[46px]">
-      {VIEWS.map(({ value: v, label, icon: Icon }) => {
+      {VIEWS.filter(({ value }) => !isDemoOnly || value !== 'inpaint').map(({ value: v, label, icon: Icon }) => {
         const active = v === value
         return (
           <button
@@ -354,7 +354,7 @@ export function TopBar({
     ]
   }
   const allPills: PillInfo[] =
-    health.status === 'ok' && !connected ? [{ label: 'Live updates paused', tone: 'idle', tip: 'Reconnecting to /ws…' }, ...pills] : pills
+    isDemoOnly ? [] : health.status === 'ok' && !connected ? [{ label: 'Live updates paused', tone: 'idle', tip: 'Reconnecting to /ws…' }, ...pills] : pills
 
   return (
     <header className="sticky top-0 z-40 flex min-h-14 shrink-0 items-center justify-between border-b border-white/[0.06] bg-ink/80 px-3 pt-[max(0.5rem,env(safe-area-inset-top))] pb-2 backdrop-blur-xl sm:px-5">
@@ -372,7 +372,8 @@ export function TopBar({
         )}
       </a>
       <nav className="mr-auto ml-2.5 flex items-center gap-2 border-l border-white/[0.07] pl-2.5 sm:ml-4 sm:pl-4" aria-label="Studio">
-        {isDemoOnly ? <span className="text-sm text-white/55">Generator demo · no live models</span> : <ViewSwitch value={view} onChange={onViewChange} />}
+        <ViewSwitch value={view} onChange={onViewChange} />
+        {isDemoOnly && <span className="hidden text-xs text-white/55 md:inline">Demo · no live models</span>}
         <button
           type="button"
           onClick={onOpenAssets}
