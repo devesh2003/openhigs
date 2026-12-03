@@ -8,7 +8,8 @@ MODEL_DIR="${LLM_MODEL_DIR:-$H3_ROOT/llm/Huihui-Qwen3.8-27B-abliterated-AWQ}"
 GPU_UTIL="${LLM_GPU_UTIL:-0.34}"
 KV_DTYPE="${LLM_KV_DTYPE:-auto}"
 PORT="${LLM_PORT:-8000}"
-HOST="${LLM_HOST:-0.0.0.0}"
+# vLLM also exposes developer endpoints for local GPU sleep/wake. Never bind it publicly.
+HOST=127.0.0.1
 # Native video input lets the studio have the model watch reference clips in full.
 MM_LIMIT="${LLM_MM_LIMIT:-{\"image\":12,\"video\":1\}}"
 VIDEO_FRAMES="${LLM_VIDEO_FRAMES:-32}"

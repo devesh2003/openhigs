@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Brain, Brush, ChevronDown, Clapperboard, Cpu, FileText, LibraryBig, Lock, Sparkles } from 'lucide-react'
-import { isMock, settingsApi, type Effort, type LlmPatch, type Settings, type ThinkingUse } from '../api'
+import { isDemoOnly, isMock, settingsApi, type Effort, type LlmPatch, type Settings, type ThinkingUse } from '../api'
 import type { HealthState } from '../hooks/useBackend'
 import { cn } from '../lib/utils'
 import { useClickOutside } from './JobControls'
@@ -372,7 +372,7 @@ export function TopBar({
         )}
       </a>
       <nav className="mr-auto ml-2.5 flex items-center gap-2 border-l border-white/[0.07] pl-2.5 sm:ml-4 sm:pl-4" aria-label="Studio">
-        <ViewSwitch value={view} onChange={onViewChange} />
+        {isDemoOnly ? <span className="text-sm text-white/55">Generator demo · no live models</span> : <ViewSwitch value={view} onChange={onViewChange} />}
         <button
           type="button"
           onClick={onOpenAssets}

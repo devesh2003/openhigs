@@ -4,7 +4,7 @@ A self-hosted, Higgsfield-style AI video studio on a single NVIDIA GPU. Write a 
 images, clips or audio, pick duration, aspect ratio and quality, and get a 768p video with native audio
 from **MiniMax H3**. Like the clip? Upscale it to 1080p or 2K.
 
-- **UI**: minimal dark studio, no login. Prompt with `@name` reference tags and `@speaks("...")` dialogue
+- **UI**: minimal dark studio, local single-user workflow. Prompt with `@name` reference tags and `@speaks("...")` dialogue
   locks, references tray (9 images, 3 videos, 3 audio), start/end keyframes, duration 5-15 s, aspect
   ratios 21:9 to 9:16 (or auto from your reference), Fast/Standard/High quality, takes, seed, music and
   creativity controls, live progress, gallery, upscale menu.
@@ -19,12 +19,35 @@ from **MiniMax H3**. Like the clip? Upscale it to 1080p or 2K.
   upscaled in 124-frame windows and joined.
 
 ```
-Browser :80 ──> nginx ──> static UI
+Browser :8080 (loopback) ──> nginx ──> static UI
                      └──> Studio API (FastAPI :8001) ──> ComfyUI :8188 (localhost)
-                                                            ├─ OpenH3-IR ──> vLLM :8000 (public, API key)
+                                                            ├─ OpenH3-IR ──> vLLM :8000 (loopback, API key)
                                                             ├─ MiniMax H3 768p draft
                                                             └─ Regenerate-2K-IC upscale (1080p / 2K)
 ```
+
+## Mock demo (no GPU or API keys)
+
+The screenshots show the actual Generator UI with three synthetic examples: **Mist** (product),
+**Ember** (lighting study), and **Dusk** (landscape). The sample clips are placeholders, not MiniMax H3 output.
+
+![OpenHigs generator with three synthetic sample jobs](docs/screenshots/generator.jpg)
+
+![Video details showing the sample frame, prompt, seed and duration](docs/screenshots/render-details.jpg)
+
+Run the browser-only demo on Node.js 22.12+:
+
+```sh
+cd studio/frontend
+npm ci
+VITE_DEMO_ONLY=1 npm run build
+npm run preview -- --host 127.0.0.1
+```
+
+Open the local URL Vite prints. Type a prompt, click **Generate**, then open the result or use the
+seeded sample cards. The mock runs in the browser, resets when reloaded and has no GPU, database,
+or API keys. The hosted generator preview does not run Cinematic Studio, Director or Inpaint.
+For real rendering, use the separate GPU setup below.
 
 ## Requirements
 
@@ -35,7 +58,7 @@ Browser :80 ──> nginx ──> static UI
 | OS | Ubuntu 22.04 or 24.04, a user with sudo |
 | Disk | ~275 GB free (weights ~195 GB, environments ~40 GB), plus the size of a backup if you restore one |
 | RAM | 128 GB+ recommended (quantization and model offload) |
-| Network | Inbound TCP 80 (UI) and 8000 (LLM API) if you want them public |
+| Network | Outbound access for packages and weights. No inbound UI, model, or API ports needed. |
 
 ## Setup from scratch
 
@@ -55,19 +78,32 @@ To skip the quantization and use a pinned community AWQ build instead:
 LLM_QUANTIZE=0 ./setup.sh
 ```
 
-When it finishes it prints:
+The UI and LLM bind to loopback by default:
 
 ```
-Studio UI:     http://<public-ip>/
-LLM endpoint:  http://<public-ip>:8000/v1  (model qwen3.8-27b-abliterated, key in .env)
+Studio UI:     http://127.0.0.1:8080/
+LLM endpoint:  http://127.0.0.1:8000/v1  (model qwen3.8-27b-abliterated, key in .env)
 ```
+
+For a remote machine, use SSH forwarding rather than opening the ports:
+
+```sh
+ssh -N -L 8080:127.0.0.1:8080 user@your-server
+```
+
+Existing installs can keep their configured `HTTP_PORT` but the generated site now binds only to
+loopback. The installer no longer removes unrelated nginx sites or opens Studio's data folder for
+nginx to read. Review existing filesystem permissions separately; this update does not reset them.
+Do not expose vLLM, ComfyUI, or the Studio API directly. If a remote reverse proxy is necessary,
+enforce TLS and authentication for the UI, API, media, and WebSocket paths; do not reuse a public
+GPU or test VM for production. Review `/etc/nginx/openhigs.d/*.conf` before enabling a custom proxy.
 
 ### What `setup.sh` does
 
 | Step | |
 |---|---|
 | `system` | apt packages (ffmpeg, nginx, build tools), Node.js 22, [uv](https://github.com/astral-sh/uv) |
-| `gpu` | Checks the GPU. Single GPUs sliced out of HGX/NVSwitch hosts sometimes sit at *Fabric State: In Progress*, which makes every CUDA call fail with error 802; the script detects this and reloads the driver with NVLink disabled (`/etc/modprobe.d/nvidia-nvlink-disable.conf`), which a single GPU does not need |
+| `gpu` | Checks the GPU. Single GPUs sliced out of HGX/NVSwitch hosts sometimes sit at *Fabric State: In Progress*, which makes every CUDA call fail with error 802; the script detects this and stops unless a dedicated single-GPU host explicitly opts in with `H3_NVLINK_DISABLE=1`; that workaround reloads the driver with NVLink disabled (`/etc/modprobe.d/nvidia-nvlink-disable.conf`), which a single GPU does not need |
 | `env` | Creates `.env` from `.env.example` and generates the LLM API key |
 | `models` | Downloads every weight at the revision pinned in [`models.lock`](models.lock), in parallel |
 | `comfyui` | ComfyUI and the custom node packs at the commits in [`comfyui/nodes.lock`](comfyui/nodes.lock), PyTorch 2.14 (CUDA 13), model links |
@@ -90,7 +126,7 @@ Everything is installed inside the repo folder (`ComfyUI/`, `weights/`, `llm/`, 
 
 ## Using it
 
-Open `http://<server>/`, write a prompt, drop references into the tray and press **Generate**.
+Open `http://127.0.0.1:8080/` (or use the tunnel below), write a prompt, drop references into the tray and press **Generate**.
 
 - Name references and mention them in the prompt: `@bottle rotates on black velvet`.
 - Lock exact dialogue with `@speaks("First one's on the house.")`.
@@ -192,7 +228,7 @@ the user can decide. Native-tier or multi-take renders, mastering and deletions 
 
 ```bash
 KEY=$(grep ^LLM_API_KEY= .env | cut -d= -f2)
-curl http://<server>:8000/v1/chat/completions \
+curl http://127.0.0.1:8000/v1/chat/completions \
   -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
   -d '{"model":"qwen3.8-27b-abliterated","messages":[{"role":"user","content":"Write a 10 s product reel brief"}],
        "chat_template_kwargs":{"enable_thinking":false}}'
@@ -337,3 +373,14 @@ This repository's code is provided as-is. The models carry their own licenses:
   commercial use.
 - **Qwen3.8-27B abliterated** is Apache-2.0; the OpenH3-IR compiler and the H3 latent upscaler are
   Apache-2.0.
+
+
+## Licensing and release status
+
+This repository does not currently grant an open-source license. Do not redistribute the code until
+the rights holder selects and adds one. Third-party software and model weights retain their own
+terms and are not relicensed by this repository. See [release checklist and dependency notes](docs/release-readiness.md).
+
+**Backup warning:** a state backup contains private material such as credentials, user uploads and
+Director history. Never attach or publish a state backup. Share only independently generated
+demo fixtures and screenshots.
